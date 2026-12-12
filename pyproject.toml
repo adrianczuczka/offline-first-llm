@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "offline-first-llm"
+version = "0.1.0"
+description = "Offline-first language model contracts, deterministic evaluation harness, privacy gate, and post-training recipe for deferred internet verification."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "jsonschema>=4.23",
+]
+
+[project.scripts]
+offline-first-eval = "evals.runner:main"
+
+[tool.setuptools.packages.find]
+where = ["src", "."]
+include = ["offline_first_llm*", "evals*"]

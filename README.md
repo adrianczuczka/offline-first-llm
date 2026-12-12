@@ -49,7 +49,29 @@ The model outputs machine-readable JSON validated against [`schemas/offline_draf
 
 ---
 
-## Repository Layout (Planned)
+## Quickstart
+
+`offline-first-llm` has zero third-party runtime dependencies (Python 3.11+ standard library only).
+
+```bash
+# Run all contract, privacy, uncertainty, dataset integrity, and grader unit tests
+make test
+
+# Verify the 75-item v0 benchmark end-to-end against the deterministic mock oracle
+make eval-mock
+
+# Benchmark a live local model via llama-server, vLLM, or any OpenAI-compatible endpoint
+PYTHONPATH=src:. python3 -m evals.runner \
+  --backend openai \
+  --base-url http://127.0.0.1:8080/v1 \
+  --model qwen3-4b \
+  --dataset evals/datasets/v0_benchmark.jsonl \
+  --output results/qwen3_4b_baseline.json
+```
+
+---
+
+## Repository Layout
 
 ```text
 offline-first-llm/
@@ -58,12 +80,19 @@ offline-first-llm/
 ├── schemas/
 │   ├── offline_draft_v1.schema.json     # Offline draft + typed placeholders + pending_checks contract
 │   └── reconciliation_v1.schema.json    # Online reconciliation + diff contract
-├── data/                                # Self-probing dataset builders & zero-leakage split validators (Phase 2)
-├── training/                            # LoRA SFT, GRPO calibration RL, and 4-bit quantization scripts (Phase 3)
-├── calibration/                         # p_needs_check multi-signal calibrator & privacy gate (Phase 4)
-├── evals/                               # Offline-to-online benchmark harness (Phase 1)
-└── cli/                                 # Reference Python CLI for offline draft -> reconnect -> reconcile (Phase 5)
+├── src/offline_first_llm/
+│   ├── contracts.py                     # Schema + semantic cross-reference validators
+│   ├── privacy.py                       # Fail-closed PII and private-entity leak gate
+│   ├── prompts.py                       # Offline drafting and reconciliation prompt builders
+│   └── uncertainty.py                   # Token entropy, NLL, Brier score, ECE, and ROC-AUC utilities
+├── evals/
+│   ├── datasets/v0_benchmark.jsonl      # 75-item deterministic benchmark across all 5 regimes
+│   ├── grader.py                        # 7-metric deterministic grader and Markdown report formatter
+│   └── runner.py                        # OpenAI-compatible HTTP runner + deterministic mock backends
+└── tests/                               # Unit and end-to-end harness tests (27 tests)
 ```
+
+Planned next directories: `data/` (Phase 2 self-probing dataset builders), `training/` (Phase 3 LoRA SFT + GRPO), `calibration/` (Phase 4 `< 1 ms` calibrator), and `cli/` (Phase 5 local offline-to-online CLI).
 
 ---
 
