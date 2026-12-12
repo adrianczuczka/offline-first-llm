@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Model weights, checkpoints, and large generated datasets
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.litertlm
+checkpoints/
+outputs/
+wandb/
+.cache/
+data/generated/
+data/raw/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
