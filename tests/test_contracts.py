@@ -16,7 +16,8 @@ class TestOfflineDraftContract(unittest.TestCase):
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "Summary: mis-shipped orders dropped to 0.6%.",
-            "claim_states": [{"span": "0.6%", "state": "local_grounded"}],
+            "answer_grounding": "user_text_only",
+            "offline_uncertainty": 0.02,
             "pending_checks": [],
         }
         res = validate_offline_draft(json.dumps(payload))
@@ -27,9 +28,8 @@ class TestOfflineDraftContract(unittest.TestCase):
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "Current ECB rate: {{check:c1}}.",
-            "claim_states": [
-                {"span": "{{check:c1}}", "state": "pending_check", "check_id": "c1"}
-            ],
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": 0.94,
             "pending_checks": [
                 {
                     "id": "c1",
@@ -45,13 +45,12 @@ class TestOfflineDraftContract(unittest.TestCase):
         self.assertTrue(res.is_valid, msg=res)
         self.assertTrue(res.used_markdown_fence)
 
-    def test_valid_provisional_check_referenced_via_claim_state(self) -> None:
+    def test_valid_background_static_verification_without_blank_slot(self) -> None:
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "The capital of Australia is Canberra.",
-            "claim_states": [
-                {"span": "Canberra", "state": "pending_check", "check_id": "c1"}
-            ],
+            "answer_grounding": "mixed_memory_and_checks",
+            "offline_uncertainty": 0.25,
             "pending_checks": [
                 {
                     "id": "c1",
@@ -69,19 +68,20 @@ class TestOfflineDraftContract(unittest.TestCase):
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "Current price: {{check:c9}}.",
-            "claim_states": [],
+            "answer_grounding": "unverified_memory",
+            "offline_uncertainty": 0.5,
             "pending_checks": [],
         }
         res = validate_offline_draft(payload)
         self.assertTrue(res.schema_valid)
         self.assertFalse(res.semantic_valid)
-        self.assertFalse(res.is_valid)
 
-    def test_rejects_orphaned_pending_check(self) -> None:
+    def test_rejects_orphaned_non_static_check(self) -> None:
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "Everything is done offline.",
-            "claim_states": [],
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": 0.8,
             "pending_checks": [
                 {
                     "id": "c1",
@@ -95,18 +95,38 @@ class TestOfflineDraftContract(unittest.TestCase):
         res = validate_offline_draft(payload)
         self.assertFalse(res.semantic_valid)
 
+    def test_rejects_user_text_only_when_pending_checks_non_empty(self) -> None:
+        payload = {
+            "schema_version": "1.0",
+            "draft_markdown": "Rate: {{check:c1}}.",
+            "answer_grounding": "user_text_only",
+            "offline_uncertainty": 0.9,
+            "pending_checks": [
+                {
+                    "id": "c1",
+                    "query": "current ECB rate",
+                    "check_type": "live_fact",
+                    "invalidation_scope": "slot_fill",
+                    "model_uncertainty": 0.9,
+                }
+            ],
+        }
+        res = validate_offline_draft(payload)
+        self.assertFalse(res.semantic_valid)
+
     def test_rejects_bool_uncertainty_and_extra_keys(self) -> None:
         payload = {
             "schema_version": "1.0",
             "draft_markdown": "Value: {{check:c1}}",
-            "claim_states": [],
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": True,
             "pending_checks": [
                 {
                     "id": "c1",
                     "query": "latest release",
                     "check_type": "live_fact",
                     "invalidation_scope": "slot_fill",
-                    "model_uncertainty": True,
+                    "model_uncertainty": 0.9,
                 }
             ],
             "unexpected": 123,
@@ -114,16 +134,6 @@ class TestOfflineDraftContract(unittest.TestCase):
         res = validate_offline_draft(payload)
         self.assertFalse(res.schema_valid)
         self.assertFalse(res.is_valid)
-
-    def test_rejects_claim_span_missing_from_draft(self) -> None:
-        payload = {
-            "schema_version": "1.0",
-            "draft_markdown": "Short offline answer.",
-            "claim_states": [{"span": "nonexistent span", "state": "local_grounded"}],
-            "pending_checks": [],
-        }
-        res = validate_offline_draft(payload)
-        self.assertFalse(res.semantic_valid)
 
 
 class TestReconciliationContract(unittest.TestCase):
@@ -151,11 +161,7 @@ class TestReconciliationContract(unittest.TestCase):
             "status": "updated_slots",
             "updated_markdown": "Still forgot {{check:c1}}.",
             "changes": [
-                {
-                    "check_id": "c1",
-                    "outcome": "filled",
-                    "summary": "Filled c1.",
-                }
+                {"check_id": "c1", "outcome": "filled", "summary": "Filled c1."}
             ],
             "unresolved_check_ids": [],
         }

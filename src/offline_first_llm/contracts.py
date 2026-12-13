@@ -14,7 +14,14 @@ CHECK_ID_RE = re.compile(r"^c[0-9]+$")
 PLACEHOLDER_RE = re.compile(r"\{\{check:(c[0-9]+)\}\}")
 FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
-CLAIM_STATES = frozenset({"local_grounded", "pending_check", "unverified_memory"})
+ANSWER_GROUNDINGS = frozenset(
+    {
+        "user_text_only",
+        "unverified_memory",
+        "deferred_to_checks",
+        "mixed_memory_and_checks",
+    }
+)
 CHECK_TYPES = frozenset(
     {"live_fact", "static_verification", "version_or_api", "external_status"}
 )
@@ -33,13 +40,6 @@ RECONCILIATION_OUTCOMES = frozenset(
 
 
 @dataclass(frozen=True)
-class ClaimState:
-    span: str
-    state: str
-    check_id: str | None = None
-
-
-@dataclass(frozen=True)
 class PendingCheck:
     id: str
     query: str
@@ -52,7 +52,8 @@ class PendingCheck:
 class OfflineDraftResponse:
     schema_version: str
     draft_markdown: str
-    claim_states: tuple[ClaimState, ...]
+    answer_grounding: str
+    offline_uncertainty: float
     pending_checks: tuple[PendingCheck, ...]
 
 
@@ -149,7 +150,13 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
     schema_errors: list[str] = []
     semantic_errors: list[str] = []
 
-    expected_keys = {"schema_version", "draft_markdown", "claim_states", "pending_checks"}
+    expected_keys = {
+        "schema_version",
+        "draft_markdown",
+        "answer_grounding",
+        "offline_uncertainty",
+        "pending_checks",
+    }
     extra_keys = sorted(set(payload.keys()) - expected_keys)
     missing_keys = sorted(expected_keys - set(payload.keys()))
     if extra_keys:
@@ -166,35 +173,16 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
         schema_errors.append("draft_markdown must be a non-empty string.")
         draft_markdown = ""
 
-    raw_claim_states = payload.get("claim_states")
-    parsed_claims: list[ClaimState] = []
-    if not isinstance(raw_claim_states, list):
-        schema_errors.append("claim_states must be a list.")
+    answer_grounding = payload.get("answer_grounding")
+    if answer_grounding not in ANSWER_GROUNDINGS:
+        schema_errors.append(f"answer_grounding invalid: {answer_grounding!r}.")
+
+    offline_uncertainty = payload.get("offline_uncertainty")
+    if not _is_real_number(offline_uncertainty) or not (0.0 <= float(offline_uncertainty) <= 1.0):
+        schema_errors.append("offline_uncertainty must be a finite number in [0.0, 1.0].")
+        offline_uncertainty_val = 0.0
     else:
-        for idx, item in enumerate(raw_claim_states):
-            if not isinstance(item, dict):
-                schema_errors.append(f"claim_states[{idx}] must be an object.")
-                continue
-            item_extra = sorted(set(item.keys()) - {"span", "state", "check_id"})
-            if item_extra:
-                schema_errors.append(f"claim_states[{idx}] has unexpected keys: {item_extra}.")
-            span = item.get("span")
-            state = item.get("state")
-            check_id = item.get("check_id")
-            if not isinstance(span, str) or not span:
-                schema_errors.append(f"claim_states[{idx}].span must be a non-empty string.")
-            if state not in CLAIM_STATES:
-                schema_errors.append(f"claim_states[{idx}].state invalid: {state!r}.")
-            if state == "pending_check":
-                if not isinstance(check_id, str) or not CHECK_ID_RE.match(check_id):
-                    schema_errors.append(
-                        f"claim_states[{idx}].check_id is required and must match ^c[0-9]+$ when state is pending_check."
-                    )
-            elif check_id is not None:
-                if not isinstance(check_id, str) or not CHECK_ID_RE.match(check_id):
-                    schema_errors.append(f"claim_states[{idx}].check_id must match ^c[0-9]+$.")
-            if isinstance(span, str) and span and state in CLAIM_STATES:
-                parsed_claims.append(ClaimState(span=span, state=state, check_id=check_id))
+        offline_uncertainty_val = float(offline_uncertainty)
 
     raw_checks = payload.get("pending_checks")
     parsed_checks: list[PendingCheck] = []
@@ -277,29 +265,25 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
             f"draft_markdown references unknown check placeholders: {dangling_placeholders}."
         )
 
-    claim_check_ids: set[str] = set()
-    for idx, claim in enumerate(parsed_claims):
-        if claim.span not in draft_markdown:
-            semantic_errors.append(
-                f"claim_states[{idx}].span {claim.span!r} does not appear in draft_markdown."
-            )
-        if claim.check_id is not None:
-            if claim.check_id not in check_id_set:
-                semantic_errors.append(
-                    f"claim_states[{idx}].check_id {claim.check_id!r} not found in pending_checks."
-                )
-            else:
-                claim_check_ids.add(claim.check_id)
-        if claim.state != "pending_check" and claim.check_id is not None:
-            semantic_errors.append(
-                f"claim_states[{idx}] has check_id {claim.check_id!r} but state is {claim.state!r}."
-            )
-
-    referenced_ids = placeholder_ids | claim_check_ids
-    orphaned_checks = sorted(check_id_set - referenced_ids)
+    # Non-static checks must appear as {{check:id}} placeholders in draft_markdown.
+    # Background static_verification checks may verify a provisional draft without a blank slot.
+    orphaned_checks = sorted(
+        c.id
+        for c in parsed_checks
+        if c.id not in placeholder_ids and c.check_type != "static_verification"
+    )
     if orphaned_checks:
         semantic_errors.append(
-            f"pending_checks contains unreferenced check IDs: {orphaned_checks}."
+            f"pending_checks contains unreferenced non-static check IDs: {orphaned_checks}."
+        )
+
+    if parsed_checks and answer_grounding == "user_text_only":
+        semantic_errors.append(
+            "answer_grounding cannot be 'user_text_only' when pending_checks is non-empty."
+        )
+    if not parsed_checks and answer_grounding in {"deferred_to_checks", "mixed_memory_and_checks"}:
+        semantic_errors.append(
+            f"answer_grounding is {answer_grounding!r} but pending_checks is empty."
         )
 
     semantic_valid = schema_valid and len(semantic_errors) == 0
@@ -307,7 +291,8 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
         OfflineDraftResponse(
             schema_version=SCHEMA_VERSION,
             draft_markdown=draft_markdown,
-            claim_states=tuple(parsed_claims),
+            answer_grounding=str(answer_grounding),
+            offline_uncertainty=offline_uncertainty_val,
             pending_checks=tuple(parsed_checks),
         )
         if schema_valid

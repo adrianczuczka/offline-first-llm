@@ -2,13 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/adrianczuczka/offline-first-llm/schemas/offline_draft_v1.schema.json",
   "title": "OfflineDraftResponseV1",
-  "description": "Structured offline response containing a usable draft, explicit three-state claim annotations, and typed privacy-safe pending internet checks.",
+  "description": "Structured offline response containing a usable draft, turn-level grounding and uncertainty probability, and typed privacy-safe pending internet checks.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
     "draft_markdown",
-    "claim_states",
+    "answer_grounding",
+    "offline_uncertainty",
     "pending_checks"
   ],
   "properties": {
@@ -21,44 +22,21 @@
       "minLength": 1,
       "description": "User-facing markdown draft. Deferred values use {{check:<id>}} placeholders matching entries in pending_checks."
     },
-    "claim_states": {
-      "type": "array",
-      "description": "Explicit provenance classification for key spans in draft_markdown.",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["span", "state"],
-        "properties": {
-          "span": {
-            "type": "string",
-            "minLength": 1
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "local_grounded",
-              "pending_check",
-              "unverified_memory"
-            ]
-          },
-          "check_id": {
-            "type": "string",
-            "pattern": "^c[0-9]+$",
-            "description": "Required when state is pending_check; must reference an id in pending_checks."
-          }
-        },
-        "allOf": [
-          {
-            "if": {
-              "properties": { "state": { "const": "pending_check" } },
-              "required": ["state"]
-            },
-            "then": {
-              "required": ["check_id"]
-            }
-          }
-        ]
-      }
+    "answer_grounding": {
+      "type": "string",
+      "enum": [
+        "user_text_only",
+        "unverified_memory",
+        "deferred_to_checks",
+        "mixed_memory_and_checks"
+      ],
+      "description": "Provenance of the offline draft: derived strictly from user input, relying on unverified model memory, deferred to internet checks, or a mix of both."
+    },
+    "offline_uncertainty": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Continuous turn-level probability p_needs_check in [0.0, 1.0] that the offline draft is stale or incorrect without internet verification, emitted on every turn including when pending_checks is empty."
     },
     "pending_checks": {
       "type": "array",
@@ -105,7 +83,7 @@
             "type": "number",
             "minimum": 0.0,
             "maximum": 1.0,
-            "description": "Estimated probability p_needs_check that this item is stale or incorrect without internet."
+            "description": "Estimated probability that this specific check is stale or incorrect without internet."
           }
         }
       }

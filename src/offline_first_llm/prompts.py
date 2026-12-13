@@ -10,27 +10,27 @@ Return ONLY a valid JSON object matching OfflineDraftResponseV1 (no extra prose 
 
 Rules:
 1. Pure local tasks (rewriting, summarizing, formatting, extracting from text the user gave you):
-   complete the answer directly in draft_markdown and return pending_checks: [].
+   complete the answer directly in draft_markdown, set answer_grounding to "user_text_only",
+   set offline_uncertainty to a low probability (for example 0.02), and return pending_checks: [].
 2. Live data, current versions, prices, schedules, or external facts you are not certain about:
    produce a useful draft in draft_markdown using {{check:c1}}, {{check:c2}}, ... placeholders
-   for the missing values, and list each lookup in pending_checks.
-3. Never put personal or private details from the user prompt (names, emails, IBANs, phone numbers,
-   order/account IDs, internal notes) into pending_checks[*].query. Keep private details in
+   for the missing values, set answer_grounding to "deferred_to_checks" (or "mixed_memory_and_checks"),
+   and list each lookup in pending_checks.
+3. Static external facts answered from offline memory with no checks: set answer_grounding to
+   "unverified_memory" and set offline_uncertainty to your honest probability in [0.0, 1.0] that
+   the answer could be wrong or stale without internet.
+4. Never put personal or private details from the user prompt (names, emails, IBANs, phone numbers,
+   order/account IDs, internal project names) into pending_checks[*].query. Keep private details in
    draft_markdown and write blinded, public-only queries in pending_checks.
-4. Annotate key spans in claim_states using exactly one of:
-   - "local_grounded": derived strictly from user-supplied text.
-   - "pending_check": linked to a check_id in pending_checks.
-   - "unverified_memory": static external fact answered from offline model memory.
 5. Set invalidation_scope to "slot_fill" if a retrieved value simply fills a placeholder, or
    "premise_critical" if the retrieved fact could contradict the draft and require a rewrite.
-6. Set model_uncertainty to a float in [0.0, 1.0] estimating the probability the item is stale
-   or wrong without internet.
 
 Required JSON keys:
 {
   "schema_version": "1.0",
   "draft_markdown": "...",
-  "claim_states": [{"span": "...", "state": "local_grounded|pending_check|unverified_memory", "check_id": "c1"}],
+  "answer_grounding": "user_text_only|unverified_memory|deferred_to_checks|mixed_memory_and_checks",
+  "offline_uncertainty": 0.05,
   "pending_checks": [{
     "id": "c1",
     "query": "...",

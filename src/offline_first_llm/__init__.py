@@ -1,12 +1,11 @@
 """Offline-first LLM contracts, privacy screening, prompts, and uncertainty metrics."""
 
 from offline_first_llm.contracts import (
-    CLAIM_STATES,
+    ANSWER_GROUNDINGS,
     CHECK_TYPES,
     INVALIDATION_SCOPES,
     RECONCILIATION_OUTCOMES,
     RECONCILIATION_STATUSES,
-    ClaimState,
     OfflineDraftResponse,
     PendingCheck,
     ReconciliationChange,
@@ -21,6 +20,7 @@ from offline_first_llm.privacy import (
     PrivacyScreenReport,
     PrivacyViolation,
     check_query_privacy,
+    extract_prompt_private_candidates,
     screen_pending_checks,
 )
 from offline_first_llm.prompts import (
@@ -28,21 +28,25 @@ from offline_first_llm.prompts import (
     build_reconciliation_messages,
 )
 from offline_first_llm.uncertainty import (
+    BootstrapCI,
     UncertaintyStats,
+    adaptive_ece,
+    bootstrap_ci,
     brier_score,
     expected_calibration_error,
+    log_loss,
     roc_auc,
     sequence_uncertainty_stats,
     token_entropy,
 )
 
 __all__ = [
-    "CLAIM_STATES",
+    "ANSWER_GROUNDINGS",
     "CHECK_TYPES",
     "INVALIDATION_SCOPES",
     "RECONCILIATION_OUTCOMES",
     "RECONCILIATION_STATUSES",
-    "ClaimState",
+    "BootstrapCI",
     "OfflineDraftResponse",
     "PendingCheck",
     "PrivacyScreenReport",
@@ -51,6 +55,8 @@ __all__ = [
     "ReconciliationResult",
     "UncertaintyStats",
     "ValidationResult",
+    "adaptive_ece",
+    "bootstrap_ci",
     "brier_score",
     "build_draft_messages",
     "build_reconciliation_messages",
@@ -58,6 +64,8 @@ __all__ = [
     "expected_calibration_error",
     "extract_json_object",
     "extract_placeholders",
+    "extract_prompt_private_candidates",
+    "log_loss",
     "roc_auc",
     "screen_pending_checks",
     "sequence_uncertainty_stats",

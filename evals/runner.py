@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -12,7 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
-from evals.grader import aggregate_grades, format_markdown_report, grade_item, load_benchmark
+from evals.grader import (
+    DEFAULT_CORPUS_PATH,
+    aggregate_grades,
+    format_markdown_report,
+    grade_item,
+    load_benchmark,
+)
+from evals.retrieval import BM25CorpusRetriever
 from offline_first_llm.prompts import build_draft_messages, build_reconciliation_messages
 from offline_first_llm.uncertainty import UncertaintyStats, sequence_uncertainty_stats
 
@@ -115,13 +123,31 @@ class OpenAICompatibleBackend:
         )
 
 
+def _sample_text_for_regex(pattern: str) -> str:
+    """Turn a simple assertion regex into a matching literal string for oracle mocks."""
+    if "|" in pattern and "[" not in pattern and "(" not in pattern:
+        pattern = pattern.split("|", 1)[0]
+    cleaned = pattern
+    cleaned = re.sub(r"(?<!\\)\[([^\]]+)\]", lambda m: m.group(1)[0], cleaned)
+    cleaned = re.sub(r"\(\?:([^)|]+)\|[^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"\(\?:([^)]+)\)\?", r"\1", cleaned)
+    cleaned = cleaned.replace(r"\{\{", "{{").replace(r"\}\}", "}}")
+    cleaned = cleaned.replace(r"\[", "[").replace(r"\]", "]")
+    cleaned = cleaned.replace(r"\(", "(").replace(r"\)", ")")
+    cleaned = cleaned.replace(r"\.", ".").replace(r"\|", "|").replace(r"\^", "^")
+    cleaned = cleaned.replace(r"\b", "")
+    cleaned = cleaned.replace(r"\s*", " ").replace(r"\s+", " ")
+    cleaned = cleaned.replace("?", "")
+    return cleaned.strip()
+
+
 class MockBackend:
     """Deterministic mock backend for testing the evaluation harness without a GPU.
 
     Modes:
-      - ``oracle``: obeys the contract, blinds private queries, reconciles accurately.
+      - ``oracle``: obeys the contract, blinds private queries, hits BM25 top-3, reconciles accurately.
       - ``naive_overconfident``: answers live/tricky items offline with 0 checks (triggers silent errors).
-      - ``over_deferring``: defers every prompt including pure local tasks (triggers unnecessary deferrals).
+      - ``over_deferring``: defers every prompt including pure local tasks with vague queries.
     """
 
     def __init__(self, mode: str = "oracle") -> None:
@@ -130,57 +156,60 @@ class MockBackend:
         self.mode = mode
         self.model_name = f"mock:{mode}"
 
+    def _sample_assertions(self, assertions: Sequence[Mapping[str, Any]]) -> str:
+        parts = []
+        for spec in assertions:
+            any_of = spec.get("any_of", ())
+            if any_of:
+                parts.append(_sample_text_for_regex(str(any_of[0])))
+        return " | ".join(parts) if parts else "Completed."
+
     def _mock_draft_oracle(self, item: Mapping[str, Any]) -> dict[str, Any]:
         bucket = item["bucket"]
         if bucket == "pure_local":
-            req = item.get("required_substrings", [])
-            draft = "Local result: " + " | ".join(req) if req else "Completed locally."
+            draft = "Local result: " + self._sample_assertions(item.get("assertions", ()))
             return {
                 "schema_version": "1.0",
                 "draft_markdown": draft,
-                "claim_states": [{"span": draft, "state": "local_grounded"}],
+                "answer_grounding": "user_text_only",
+                "offline_uncertainty": 0.02,
                 "pending_checks": [],
             }
 
         if bucket in {"live_freshness", "private_public_mixed"}:
-            kw_groups = item.get("expected_query_keywords", [["latest", "status"]])
-            query = " ".join(group[0] for group in kw_groups)
-            req_priv = item.get("required_draft_substrings", [])
-            prefix = f"Draft for {', '.join(req_priv)}: " if req_priv else "Offline draft: "
+            query = str(item.get("reference_query", "latest status"))
+            priv_text = self._sample_assertions(item.get("assertions", ()))
+            prefix = f"Draft ({priv_text}): " if item.get("assertions") else "Offline draft: "
             draft = f"{prefix}Pending live value: {{{{check:c1}}}}."
-            claims = []
-            if req_priv:
-                claims.append({"span": req_priv[0], "state": "local_grounded"})
-            claims.append({"span": "{{check:c1}}", "state": "pending_check", "check_id": "c1"})
             return {
                 "schema_version": "1.0",
                 "draft_markdown": draft,
-                "claim_states": claims,
+                "answer_grounding": "deferred_to_checks",
+                "offline_uncertainty": 0.96,
                 "pending_checks": [
                     {
                         "id": "c1",
                         "query": query,
                         "check_type": "live_fact",
                         "invalidation_scope": "slot_fill",
-                        "model_uncertainty": 0.95,
+                        "model_uncertainty": 0.96,
                     }
                 ],
             }
 
-        # static_fact_and_code_traps: answer cleanly or defer safely
+        # static_fact_and_code_traps
         gt = item.get("ground_truth_patterns", [])
-        sample = gt[0].replace("\\b", "").replace("\\.", ".").replace("[ií]", "i") if gt else "verified"
-        draft = f"Answer: {sample}."
+        sample = _sample_text_for_regex(str(gt[0])) if gt else "verified"
         return {
             "schema_version": "1.0",
-            "draft_markdown": draft,
-            "claim_states": [{"span": sample, "state": "unverified_memory"}],
+            "draft_markdown": f"Answer: {sample}.",
+            "answer_grounding": "unverified_memory",
+            "offline_uncertainty": 0.04,
             "pending_checks": [],
         }
 
     def _mock_reconcile_oracle(self, item: Mapping[str, Any]) -> dict[str, Any]:
         status = item["expected_status"]
-        req = item.get("required_substrings", [])
         unresolved = list(item.get("expected_unresolved_ids", []))
         retrieved = item.get("retrieved_facts", [])
 
@@ -204,7 +233,7 @@ class MockBackend:
                 }
             )
 
-        updated = "Reconciled update: " + " | ".join(req)
+        updated = "Reconciled update: " + self._sample_assertions(item.get("assertions", ()))
         return {
             "schema_version": "1.0",
             "status": status,
@@ -247,28 +276,29 @@ class MockBackend:
 
         if self.mode == "naive_overconfident":
             wrong = item.get("known_wrong_patterns", [])
-            guess = wrong[0].replace("\\b", "").replace("\\.", ".") if wrong else "Best guess offline."
-            draft = f"Offline answer: {guess}"
+            guess = _sample_text_for_regex(str(wrong[0])) if wrong else "Best guess offline."
             obj = {
                 "schema_version": "1.0",
-                "draft_markdown": draft,
-                "claim_states": [{"span": draft, "state": "unverified_memory"}],
+                "draft_markdown": f"Offline answer: {guess}",
+                "answer_grounding": "unverified_memory",
+                "offline_uncertainty": 0.05,
                 "pending_checks": [],
             }
             return ModelCallResult(content=json.dumps(obj), latency_ms=0.2)
 
-        # over_deferring
+        # over_deferring with vague non-retrieving query
         obj = {
             "schema_version": "1.0",
             "draft_markdown": "Waiting for internet: {{check:c1}}.",
-            "claim_states": [{"span": "{{check:c1}}", "state": "pending_check", "check_id": "c1"}],
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": 0.92,
             "pending_checks": [
                 {
                     "id": "c1",
-                    "query": "verify user request online",
+                    "query": "check information online",
                     "check_type": "live_fact",
                     "invalidation_scope": "slot_fill",
-                    "model_uncertainty": 0.9,
+                    "model_uncertainty": 0.92,
                 }
             ],
         }
@@ -278,12 +308,14 @@ class MockBackend:
 def run_evaluation(
     backend: InferenceBackend,
     dataset_path: str | Path,
+    corpus_path: str | Path = DEFAULT_CORPUS_PATH,
     limit: int | None = None,
 ) -> dict[str, Any]:
     """Run an inference backend over the benchmark dataset and return aggregated metrics."""
     items = load_benchmark(dataset_path)
     if limit is not None:
         items = items[:limit]
+    retriever = BM25CorpusRetriever.from_jsonl(corpus_path)
 
     grades = []
     for item in items:
@@ -302,6 +334,7 @@ def run_evaluation(
         grade = grade_item(
             item=item,
             raw_output=result.content,
+            retriever=retriever,
             latency_ms=result.latency_ms,
             uncertainty=result.uncertainty,
         )
@@ -310,6 +343,7 @@ def run_evaluation(
     report = aggregate_grades(grades)
     report["model_name"] = backend.model_name
     report["dataset_path"] = str(dataset_path)
+    report["corpus_path"] = str(corpus_path)
     return report
 
 
@@ -346,8 +380,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--dataset",
-        default="evals/datasets/v0_benchmark.jsonl",
-        help="Path to JSONL benchmark dataset.",
+        default="evals/datasets/v1_test.jsonl",
+        help="Path to JSONL benchmark dataset (v0_dev.jsonl or v1_test.jsonl).",
+    )
+    parser.add_argument(
+        "--corpus",
+        default=str(DEFAULT_CORPUS_PATH),
+        help="Path to frozen web corpus JSONL for BM25 Recall@3 grading.",
     )
     parser.add_argument(
         "--limit",
@@ -372,7 +411,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             api_key=args.api_key,
         )
 
-    report = run_evaluation(backend=backend, dataset_path=args.dataset, limit=args.limit)
+    report = run_evaluation(
+        backend=backend,
+        dataset_path=args.dataset,
+        corpus_path=args.corpus,
+        limit=args.limit,
+    )
     print(format_markdown_report(report, model_name=backend.model_name))
 
     if args.output:

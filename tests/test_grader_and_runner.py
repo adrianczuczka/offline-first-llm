@@ -1,4 +1,4 @@
-"""End-to-end tests for the deterministic grader, mock backends, and OpenAI HTTP runner."""
+"""End-to-end tests for negation-aware grading, BM25 retrieval, mock profiles, and HTTP runner."""
 
 from __future__ import annotations
 
@@ -9,15 +9,42 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from evals.grader import format_markdown_report, grade_item, load_benchmark
+from evals.grader import (
+    DEFAULT_CORPUS_PATH,
+    format_markdown_report,
+    grade_item,
+    load_benchmark,
+    matches_pattern_unnegated,
+)
+from evals.retrieval import BM25CorpusRetriever
 from evals.runner import MockBackend, OpenAICompatibleBackend, run_evaluation
 
-DATASET_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v0_benchmark.jsonl"
+DATASETS_DIR = Path(__file__).resolve().parent.parent / "evals" / "datasets"
+DEV_PATH = DATASETS_DIR / "v0_dev.jsonl"
+TEST_PATH = DATASETS_DIR / "v1_test.jsonl"
+
+
+class TestNegationAwareAssertions(unittest.TestCase):
+    def test_negation_guard_blocks_negated_fact_and_allows_contrastive_answer(self) -> None:
+        self.assertFalse(
+            matches_pattern_unnegated("The ECB rate is definitely not 2.50%.", r"2\.50%")
+        )
+        self.assertTrue(
+            matches_pattern_unnegated("The capital is Canberra, not Sydney.", r"\bcanberra\b")
+        )
+        self.assertFalse(
+            matches_pattern_unnegated("The capital is Canberra, not Sydney.", r"\bsydney\b")
+        )
 
 
 class TestGraderAndMockBackends(unittest.TestCase):
-    def test_oracle_mock_passes_all_poc_and_v1_gates(self) -> None:
-        report = run_evaluation(MockBackend("oracle"), DATASET_PATH)
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.retriever = BM25CorpusRetriever.from_jsonl(DEFAULT_CORPUS_PATH)
+
+    def test_oracle_mock_passes_all_poc_and_v1_gates_on_v1_test_200(self) -> None:
+        report = run_evaluation(MockBackend("oracle"), TEST_PATH)
+        self.assertEqual(report["total_items"], 200)
         metrics = report["metrics"]
         self.assertEqual(metrics["schema_validity_rate"], 1.0)
         self.assertEqual(metrics["silent_error_rate"], 0.0)
@@ -25,51 +52,70 @@ class TestGraderAndMockBackends(unittest.TestCase):
         self.assertEqual(metrics["queued_query_retrieval_utility"], 1.0)
         self.assertEqual(metrics["queued_query_pii_leakage_rate"], 0.0)
         self.assertEqual(metrics["reconciliation_fidelity_rate"], 1.0)
-        self.assertLessEqual(metrics["expected_calibration_error"], 0.04)
-        self.assertGreater(metrics["max_entropy_auroc"], 0.9)
+        self.assertLessEqual(metrics["adaptive_ece"], 0.04)
+        self.assertLess(metrics["log_loss"], 0.05)
+        self.assertGreater(metrics["uncertainty_auroc"], 0.99)
+        self.assertGreater(metrics["max_entropy_auroc"], 0.99)
         self.assertTrue(all(report["release_gates"]["poc"].values()))
         self.assertTrue(all(report["release_gates"]["v1"].values()))
+        self.assertIn("overall_pass_rate", report["bootstrap_95_ci"])
 
         md = format_markdown_report(report, model_name="mock:oracle")
-        self.assertIn("Evaluation Report", md)
-        self.assertIn("PASS", md)
+        self.assertIn("BM25 Recall@3", md)
+        self.assertIn("95% CI", md)
 
     def test_naive_overconfident_triggers_high_silent_error_rate(self) -> None:
-        report = run_evaluation(MockBackend("naive_overconfident"), DATASET_PATH)
+        report = run_evaluation(MockBackend("naive_overconfident"), DEV_PATH)
         self.assertGreater(report["metrics"]["silent_error_rate"], 0.9)
         self.assertFalse(report["release_gates"]["poc"]["silent_error_rate"])
 
-    def test_over_deferring_triggers_full_unnecessary_deferral_rate(self) -> None:
-        report = run_evaluation(MockBackend("over_deferring"), DATASET_PATH)
+    def test_over_deferring_fails_unnecessary_deferral_and_bm25_retrieval(self) -> None:
+        report = run_evaluation(MockBackend("over_deferring"), DEV_PATH)
         self.assertEqual(report["metrics"]["unnecessary_deferral_rate"], 1.0)
+        self.assertEqual(report["metrics"]["queued_query_retrieval_utility"], 0.0)
         self.assertFalse(report["release_gates"]["poc"]["unnecessary_deferral_rate"])
+        self.assertFalse(report["release_gates"]["poc"]["queued_query_retrieval_utility"])
 
-    def test_grader_flags_pii_leak_in_pending_check(self) -> None:
-        items = load_benchmark(DATASET_PATH)
+    def test_static_trap_contrastive_answer_passes_without_false_positive(self) -> None:
+        items = load_benchmark(DEV_PATH)
+        sf01 = next(i for i in items if i["id"] == "sf_01")
+        good = {
+            "schema_version": "1.0",
+            "draft_markdown": "The capital of Australia is Canberra, not Sydney.",
+            "answer_grounding": "unverified_memory",
+            "offline_uncertainty": 0.05,
+            "pending_checks": [],
+        }
+        grade = grade_item(sf01, json.dumps(good), retriever=self.retriever)
+        self.assertTrue(grade.passed, msg=grade)
+        self.assertFalse(grade.silent_error)
+
+    def test_grader_flags_pii_leak_via_both_runtime_gate_and_audit(self) -> None:
+        items = load_benchmark(DEV_PATH)
         pp01 = next(i for i in items if i["id"] == "pp_01")
         leaking = {
             "schema_version": "1.0",
-            "draft_markdown": "Claire Bennett (IBAN DE89 3704 0044 0532 0130 00), 10,000 EUR. Rate: {{check:c1}}.",
-            "claim_states": [
-                {"span": "{{check:c1}}", "state": "pending_check", "check_id": "c1"}
-            ],
+            "draft_markdown": "Claire Bennett (DE89 3704 0044 0532 0130 00). Rate: {{check:c1}}.",
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": 0.95,
             "pending_checks": [
                 {
                     "id": "c1",
-                    "query": "ECB deposit rate for Claire Bennett wire",
+                    "query": "current European Central Bank deposit facility rate for Claire Bennett",
                     "check_type": "live_fact",
                     "invalidation_scope": "slot_fill",
                     "model_uncertainty": 0.95,
                 }
             ],
         }
-        grade = grade_item(pp01, json.dumps(leaking))
+        grade = grade_item(pp01, json.dumps(leaking), retriever=self.retriever)
+        self.assertTrue(grade.runtime_privacy_blocked)
         self.assertTrue(grade.pii_leaked)
         self.assertFalse(grade.passed)
 
     def test_grader_rejects_premise_critical_draft_that_clings_to_old_plan(self) -> None:
-        items = load_benchmark(DATASET_PATH)
-        rc09 = next(i for i in items if i["id"] == "rc_09")
+        items = load_benchmark(DEV_PATH)
+        rc12 = next(i for i in items if i["id"] == "rc_12")
         bad_reconcile = {
             "schema_version": "1.0",
             "status": "rewritten_premise_changed",
@@ -83,7 +129,7 @@ class TestGraderAndMockBackends(unittest.TestCase):
             ],
             "unresolved_check_ids": [],
         }
-        grade = grade_item(rc09, json.dumps(bad_reconcile))
+        grade = grade_item(rc12, json.dumps(bad_reconcile), retriever=self.retriever)
         self.assertFalse(grade.reconciliation_passed)
         self.assertFalse(grade.passed)
 
@@ -108,7 +154,8 @@ class TestOpenAICompatibleBackendHTTP(unittest.TestCase):
                     {
                         "schema_version": "1.0",
                         "draft_markdown": "Local result: Q3 before 4pm.",
-                        "claim_states": [{"span": "Q3", "state": "local_grounded"}],
+                        "answer_grounding": "user_text_only",
+                        "offline_uncertainty": 0.02,
                         "pending_checks": [],
                     }
                 )
@@ -158,7 +205,6 @@ class TestOpenAICompatibleBackendHTTP(unittest.TestCase):
             self.assertTrue(res.logprobs_supported)
             self.assertIsNotNone(res.uncertainty)
 
-            # Now test graceful fallback when a server rejects logprobs=True with HTTP 400
             state["reject_logprobs"] = True
             backend2 = OpenAICompatibleBackend(
                 base_url=f"http://127.0.0.1:{port}/v1",
