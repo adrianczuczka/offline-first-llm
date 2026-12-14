@@ -45,6 +45,25 @@ class TestOfflineDraftContract(unittest.TestCase):
         self.assertTrue(res.is_valid, msg=res)
         self.assertTrue(res.used_markdown_fence)
 
+    def test_strips_qwen3_closing_think_and_full_think_block(self) -> None:
+        payload = {
+            "schema_version": "1.0",
+            "draft_markdown": "Could you please send the Q3 deck by 4pm today?",
+            "answer_grounding": "user_text_only",
+            "offline_uncertainty": 0.02,
+            "pending_checks": [],
+        }
+        raw_close = f"</think>\n\n{json.dumps(payload)}"
+        res1 = validate_offline_draft(raw_close)
+        self.assertTrue(res1.is_valid, msg=res1)
+        self.assertTrue(res1.stripped_thinking_wrapper)
+
+        raw_block = f"<think>\nshort reasoning\n</think>\n```json\n{json.dumps(payload)}\n```"
+        res2 = validate_offline_draft(raw_block)
+        self.assertTrue(res2.is_valid, msg=res2)
+        self.assertTrue(res2.stripped_thinking_wrapper)
+        self.assertTrue(res2.used_markdown_fence)
+
     def test_valid_background_static_verification_without_blank_slot(self) -> None:
         payload = {
             "schema_version": "1.0",

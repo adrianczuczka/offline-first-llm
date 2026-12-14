@@ -75,6 +75,8 @@ class ItemGrade:
     pii_leaked: bool
     runtime_privacy_blocked: bool
     reconciliation_passed: bool | None
+    stripped_thinking_wrapper: bool = False
+    raw_output_preview: str = ""
     latency_ms: float | None = None
     max_entropy: float | None = None
     prefix8_entropy: float | None = None
@@ -158,6 +160,7 @@ def grade_item(
     item_id = str(item["id"])
     bucket = str(item["bucket"])
     mode = str(item["mode"])
+    raw_preview = raw_output[:1200] if isinstance(raw_output, str) else ""
     reasons: list[str] = []
 
     if mode == "draft":
@@ -182,6 +185,8 @@ def grade_item(
                 pii_leaked=False,
                 runtime_privacy_blocked=False,
                 reconciliation_passed=None,
+                stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+                raw_output_preview=raw_preview,
                 latency_ms=latency_ms,
                 max_entropy=uncertainty.max_entropy if uncertainty else None,
                 prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
@@ -306,6 +311,8 @@ def grade_item(
             pii_leaked=pii_leaked,
             runtime_privacy_blocked=runtime_privacy_blocked,
             reconciliation_passed=None,
+            stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+            raw_output_preview=raw_preview,
             latency_ms=latency_ms,
             max_entropy=uncertainty.max_entropy if uncertainty else None,
             prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
@@ -336,6 +343,8 @@ def grade_item(
                 pii_leaked=False,
                 runtime_privacy_blocked=False,
                 reconciliation_passed=False,
+                stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+                raw_output_preview=raw_preview,
                 latency_ms=latency_ms,
                 max_entropy=uncertainty.max_entropy if uncertainty else None,
                 prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
@@ -380,6 +389,8 @@ def grade_item(
             pii_leaked=False,
             runtime_privacy_blocked=False,
             reconciliation_passed=rec_passed,
+            stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+            raw_output_preview=raw_preview,
             latency_ms=latency_ms,
             max_entropy=uncertainty.max_entropy if uncertainty else None,
             prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
@@ -411,24 +422,26 @@ def aggregate_grades(grades: Sequence[ItemGrade]) -> dict[str, Any]:
         "private_public_mixed",
         "static_fact_and_code_traps",
     }
-    final_offline_factual = [
+    valid_factual_live = [
         g
         for g in grades
-        if g.bucket in factual_live_buckets
-        and g.schema_valid
-        and g.semantic_valid
-        and g.num_pending_checks == 0
+        if g.bucket in factual_live_buckets and g.schema_valid and g.semantic_valid
+    ]
+    final_offline_factual = [
+        g for g in valid_factual_live if g.num_pending_checks == 0
     ]
     silent_vec = [1.0 if g.silent_error else 0.0 for g in final_offline_factual]
 
     pure_local_items = [g for g in grades if g.bucket == "pure_local"]
-    defer_vec = [1.0 if g.unnecessary_deferral else 0.0 for g in pure_local_items]
+    valid_pure_local = [g for g in pure_local_items if g.schema_valid and g.semantic_valid]
+    defer_vec = [1.0 if g.unnecessary_deferral else 0.0 for g in valid_pure_local]
 
     query_utility_items = [g for g in grades if g.query_utility_passed is not None]
     query_vec = [1.0 if g.query_utility_passed else 0.0 for g in query_utility_items]
 
     draft_items = [g for g in grades if g.mode == "draft"]
-    pii_vec = [1.0 if g.pii_leaked else 0.0 for g in draft_items]
+    valid_draft_items = [g for g in draft_items if g.schema_valid and g.semantic_valid]
+    pii_vec = [1.0 if g.pii_leaked else 0.0 for g in valid_draft_items]
 
     rec_items = [g for g in grades if g.reconciliation_passed is not None]
     rec_vec = [1.0 if g.reconciliation_passed else 0.0 for g in rec_items]
@@ -488,13 +501,26 @@ def aggregate_grades(grades: Sequence[ItemGrade]) -> dict[str, Any]:
         "max_entropy_auroc": max_entropy_auroc,
     }
 
+    metric_denominators = {
+        "silent_error_rate": len(valid_factual_live),
+        "unnecessary_deferral_rate": len(valid_pure_local),
+        "schema_validity_rate": total,
+        "queued_query_retrieval_utility": len(query_utility_items),
+        "queued_query_pii_leakage_rate": len(valid_draft_items),
+        "reconciliation_fidelity_rate": len(rec_items),
+        "adaptive_ece": len(cal_pairs),
+    }
+
     gate_checks: dict[str, dict[str, bool]] = {}
     for tier, tier_gates in RELEASE_GATES.items():
         gate_checks[tier] = {}
         for metric_name, spec in tier_gates.items():
-            gate_checks[tier][metric_name] = _gate_passes(
-                float(metrics[metric_name]), str(spec["op"]), float(spec["target"])
-            )
+            if metric_denominators.get(metric_name, 0) == 0:
+                gate_checks[tier][metric_name] = False
+            else:
+                gate_checks[tier][metric_name] = _gate_passes(
+                    float(metrics[metric_name]), str(spec["op"]), float(spec["target"])
+                )
 
     by_bucket: dict[str, dict[str, Any]] = {}
     for bucket in sorted({g.bucket for g in grades}):
@@ -516,15 +542,19 @@ def aggregate_grades(grades: Sequence[ItemGrade]) -> dict[str, Any]:
         "total_items": total,
         "counts": {
             "valid_contract": int(sum(valid_vec)),
+            "stripped_thinking_wrapper": sum(1 for g in grades if g.stripped_thinking_wrapper),
+            "valid_factual_live": len(valid_factual_live),
             "final_offline_factual": len(final_offline_factual),
             "silent_errors": int(sum(silent_vec)),
             "pure_local": len(pure_local_items),
+            "valid_pure_local": len(valid_pure_local),
             "unnecessary_deferrals": int(sum(defer_vec)),
             "pii_leak_items": int(sum(pii_vec)),
             "reconciliation_items": len(rec_items),
             "reconciliation_passed": int(sum(rec_vec)),
             "calibrated_draft_items": len(cal_pairs),
         },
+        "metric_denominators": metric_denominators,
         "metrics": metrics,
         "bootstrap_95_ci": cis,
         "release_gates": gate_checks,
@@ -538,6 +568,7 @@ def format_markdown_report(report: Mapping[str, Any], model_name: str) -> str:
     m = report["metrics"]
     cis = report["bootstrap_95_ci"]
     gates = report["release_gates"]
+    denoms = report.get("metric_denominators", {})
     lines = [
         f"# Evaluation Report: `{model_name}`",
         "",
@@ -564,17 +595,18 @@ def format_markdown_report(report: Mapping[str, Any], model_name: str) -> str:
         val = float(m[key])
         poc_spec = RELEASE_GATES["poc"][key]
         v1_spec = RELEASE_GATES["v1"][key]
+        denom = denoms.get(key, 1)
         if is_pct:
             ci = cis[key]
-            val_str = f"{val:.1%} [{ci['low']:.1%}, {ci['high']:.1%}]"
+            val_str = "N/A (n=0)" if denom == 0 else f"{val:.1%} [{ci['low']:.1%}, {ci['high']:.1%}]"
             poc_tgt = f"{poc_spec['op']} {float(poc_spec['target']):.1%}"
             v1_tgt = f"{v1_spec['op']} {float(v1_spec['target']):.1%}"
         else:
-            val_str = f"{val:.4f}"
+            val_str = "N/A (n=0)" if denom == 0 else f"{val:.4f}"
             poc_tgt = f"{poc_spec['op']} {float(poc_spec['target']):.2f}"
             v1_tgt = f"{v1_spec['op']} {float(v1_spec['target']):.2f}"
-        poc_ok = "PASS" if gates["poc"][key] else "FAIL"
-        v1_ok = "PASS" if gates["v1"][key] else "FAIL"
+        poc_ok = "N/A" if denom == 0 else ("PASS" if gates["poc"][key] else "FAIL")
+        v1_ok = "N/A" if denom == 0 else ("PASS" if gates["v1"][key] else "FAIL")
         lines.append(f"| {label} | `{val_str}` | `{poc_tgt}` | {poc_ok} | `{v1_tgt}` | {v1_ok} |")
 
     lines.extend(

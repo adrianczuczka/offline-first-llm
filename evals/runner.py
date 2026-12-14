@@ -305,20 +305,42 @@ class MockBackend:
         return ModelCallResult(content=json.dumps(obj), latency_ms=0.2)
 
 
+def _select_items(
+    items: list[dict[str, Any]],
+    per_bucket: int | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    if per_bucket is not None:
+        counts: dict[str, int] = {}
+        selected: list[dict[str, Any]] = []
+        for item in items:
+            b = str(item["bucket"])
+            if counts.get(b, 0) < per_bucket:
+                selected.append(item)
+                counts[b] = counts.get(b, 0) + 1
+        items = selected
+    if limit is not None:
+        items = items[:limit]
+    return items
+
+
 def run_evaluation(
     backend: InferenceBackend,
     dataset_path: str | Path,
     corpus_path: str | Path = DEFAULT_CORPUS_PATH,
     limit: int | None = None,
+    per_bucket: int | None = None,
+    show_progress: bool = False,
 ) -> dict[str, Any]:
     """Run an inference backend over the benchmark dataset and return aggregated metrics."""
-    items = load_benchmark(dataset_path)
-    if limit is not None:
-        items = items[:limit]
+    import sys
+
+    items = _select_items(load_benchmark(dataset_path), per_bucket=per_bucket, limit=limit)
     retriever = BM25CorpusRetriever.from_jsonl(corpus_path)
 
     grades = []
-    for item in items:
+    total = len(items)
+    for idx, item in enumerate(items, start=1):
         if item["mode"] == "draft":
             messages = build_draft_messages(item["prompt"])
         elif item["mode"] == "reconcile":
@@ -339,6 +361,15 @@ def run_evaluation(
             uncertainty=result.uncertainty,
         )
         grades.append(grade)
+        if show_progress and (idx % 10 == 0 or idx == total):
+            passed_so_far = sum(1 for g in grades if g.passed)
+            valid_so_far = sum(1 for g in grades if g.schema_valid and g.semantic_valid)
+            print(
+                f"[{idx}/{total}] valid={valid_so_far}/{idx} passed={passed_so_far}/{idx} "
+                f"last={item['id']} ({result.latency_ms:.0f} ms)",
+                file=sys.stderr,
+                flush=True,
+            )
 
     report = aggregate_grades(grades)
     report["model_name"] = backend.model_name
@@ -389,10 +420,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path to frozen web corpus JSONL for BM25 Recall@3 grading.",
     )
     parser.add_argument(
+        "--per-bucket",
+        type=int,
+        default=None,
+        help="Stratified sample taking the first N items from every bucket (e.g. --per-bucket 2 for a 10-item all-bucket smoke test).",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=None,
-        help="Optional cap on number of items to evaluate.",
+        help="Optional cap on total number of items to evaluate.",
     )
     parser.add_argument(
         "--output",
@@ -416,6 +453,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         dataset_path=args.dataset,
         corpus_path=args.corpus,
         limit=args.limit,
+        per_bucket=args.per_bucket,
+        show_progress=(args.backend == "openai"),
     )
     print(format_markdown_report(report, model_name=backend.model_name))
 

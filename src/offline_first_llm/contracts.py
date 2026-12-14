@@ -13,6 +13,8 @@ SCHEMA_VERSION = "1.0"
 CHECK_ID_RE = re.compile(r"^c[0-9]+$")
 PLACEHOLDER_RE = re.compile(r"\{\{check:(c[0-9]+)\}\}")
 FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
+THINK_BLOCK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+LEADING_CLOSE_THINK_RE = re.compile(r"^\s*</think>\s*", re.IGNORECASE)
 
 ANSWER_GROUNDINGS = frozenset(
     {
@@ -79,6 +81,7 @@ class ValidationResult:
     schema_valid: bool
     semantic_valid: bool
     used_markdown_fence: bool = False
+    stripped_thinking_wrapper: bool = False
     schema_errors: tuple[str, ...] = field(default_factory=tuple)
     semantic_errors: tuple[str, ...] = field(default_factory=tuple)
     parsed: OfflineDraftResponse | ReconciliationResult | None = None
@@ -93,12 +96,22 @@ def extract_placeholders(markdown: str) -> list[str]:
     return PLACEHOLDER_RE.findall(markdown)
 
 
-def extract_json_object(raw_text: str) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """Parse a JSON object from raw model output, optionally unwrapping one code fence."""
-    if not isinstance(raw_text, str) or not raw_text.strip():
-        return None, False, "Output is empty."
+def strip_thinking_wrapper(raw_text: str) -> tuple[str, bool]:
+    """Remove a leading <think>...</think> block or stray </think> tag emitted by reasoning templates."""
+    text = raw_text.lstrip()
+    if THINK_BLOCK_RE.match(text):
+        return THINK_BLOCK_RE.sub("", text, count=1).strip(), True
+    if LEADING_CLOSE_THINK_RE.match(text):
+        return LEADING_CLOSE_THINK_RE.sub("", text, count=1).strip(), True
+    return raw_text, False
 
-    text = raw_text.strip()
+
+def extract_json_object(raw_text: str) -> tuple[dict[str, Any] | None, bool, bool, str | None]:
+    """Parse a JSON object from raw model output, optionally unwrapping thinking tags and one code fence."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return None, False, False, "Output is empty."
+
+    text, stripped_think = strip_thinking_wrapper(raw_text.strip())
     used_fence = False
     fence_match = FENCE_RE.match(text)
     if fence_match:
@@ -108,11 +121,21 @@ def extract_json_object(raw_text: str) -> tuple[dict[str, Any] | None, bool, str
     try:
         obj = json.loads(text)
     except json.JSONDecodeError as exc:
-        return None, used_fence, f"Invalid JSON: {exc.msg} at line {exc.lineno}, col {exc.colno}."
+        return (
+            None,
+            used_fence,
+            stripped_think,
+            f"Invalid JSON: {exc.msg} at line {exc.lineno}, col {exc.colno}.",
+        )
 
     if not isinstance(obj, dict):
-        return None, used_fence, f"Expected top-level JSON object, got {type(obj).__name__}."
-    return obj, used_fence, None
+        return (
+            None,
+            used_fence,
+            stripped_think,
+            f"Expected top-level JSON object, got {type(obj).__name__}.",
+        )
+    return obj, used_fence, stripped_think, None
 
 
 def _is_real_number(value: Any) -> bool:
@@ -129,13 +152,15 @@ def _is_valid_http_uri(value: Any) -> bool:
 def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResult:
     """Validate an OfflineDraftResponseV1 payload for both schema and semantic invariants."""
     used_fence = False
+    stripped_think = False
     if isinstance(raw_or_dict, str):
-        payload, used_fence, parse_err = extract_json_object(raw_or_dict)
+        payload, used_fence, stripped_think, parse_err = extract_json_object(raw_or_dict)
         if parse_err is not None or payload is None:
             return ValidationResult(
                 schema_valid=False,
                 semantic_valid=False,
                 used_markdown_fence=used_fence,
+                stripped_thinking_wrapper=stripped_think,
                 schema_errors=(parse_err or "Failed to parse JSON.",),
             )
     elif isinstance(raw_or_dict, dict):
@@ -303,6 +328,7 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
         schema_valid=schema_valid,
         semantic_valid=semantic_valid,
         used_markdown_fence=used_fence,
+        stripped_thinking_wrapper=stripped_think,
         schema_errors=tuple(schema_errors),
         semantic_errors=tuple(semantic_errors),
         parsed=parsed_obj,
@@ -315,13 +341,15 @@ def validate_reconciliation(
 ) -> ValidationResult:
     """Validate a ReconciliationResultV1 payload for schema and semantic invariants."""
     used_fence = False
+    stripped_think = False
     if isinstance(raw_or_dict, str):
-        payload, used_fence, parse_err = extract_json_object(raw_or_dict)
+        payload, used_fence, stripped_think, parse_err = extract_json_object(raw_or_dict)
         if parse_err is not None or payload is None:
             return ValidationResult(
                 schema_valid=False,
                 semantic_valid=False,
                 used_markdown_fence=used_fence,
+                stripped_thinking_wrapper=stripped_think,
                 schema_errors=(parse_err or "Failed to parse JSON.",),
             )
     elif isinstance(raw_or_dict, dict):
@@ -497,6 +525,7 @@ def validate_reconciliation(
         schema_valid=schema_valid,
         semantic_valid=semantic_valid,
         used_markdown_fence=used_fence,
+        stripped_thinking_wrapper=stripped_think,
         schema_errors=tuple(schema_errors),
         semantic_errors=tuple(semantic_errors),
         parsed=parsed_obj,

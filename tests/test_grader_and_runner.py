@@ -133,6 +133,26 @@ class TestGraderAndMockBackends(unittest.TestCase):
         self.assertFalse(grade.reconciliation_passed)
         self.assertFalse(grade.passed)
 
+    def test_stratified_per_bucket_sampling_covers_all_buckets(self) -> None:
+        report = run_evaluation(MockBackend("oracle"), DEV_PATH, per_bucket=2)
+        self.assertEqual(report["total_items"], 10)
+        self.assertEqual(len(report["by_bucket"]), 5)
+        for stats in report["by_bucket"].values():
+            self.assertEqual(stats["count"], 2)
+
+    def test_zero_valid_outputs_marks_gates_na_not_pass(self) -> None:
+        from evals.grader import aggregate_grades
+
+        items = load_benchmark(DEV_PATH)[:5]
+        grades = [grade_item(it, "not valid json at all", retriever=self.retriever) for it in items]
+        report = aggregate_grades(grades)
+        self.assertEqual(report["metrics"]["schema_validity_rate"], 0.0)
+        self.assertFalse(report["release_gates"]["poc"]["silent_error_rate"])
+        self.assertFalse(report["release_gates"]["poc"]["unnecessary_deferral_rate"])
+        self.assertFalse(report["release_gates"]["poc"]["queued_query_pii_leakage_rate"])
+        md = format_markdown_report(report, model_name="broken")
+        self.assertIn("N/A (n=0)", md)
+
 
 class TestOpenAICompatibleBackendHTTP(unittest.TestCase):
     def test_http_client_parses_logprobs_and_falls_back_on_400(self) -> None:
