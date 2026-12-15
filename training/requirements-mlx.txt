@@ -1,0 +1,3 @@
+# Apple Silicon macOS local LoRA SFT dependencies (zero cloud GPU spend)
+mlx-lm>=0.24.0
+huggingface-hub>=0.28.0

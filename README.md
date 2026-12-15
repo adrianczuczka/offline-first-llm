@@ -87,7 +87,8 @@ PYTHONPATH=src:. python3 -m data.validate_sft_dataset \
 offline-first-llm/
 ├── docs/
 │   ├── PLAN.md                              # Phased roadmap, dataset design, RL rewards, and release gates
-│   └── PHASE1_BASELINE.md                   # Live Qwen3-4B vs Gemma-3-4B baseline (78% vs 42% on v0_dev)
+│   ├── PHASE1_BASELINE.md                   # Live Qwen3-4B vs Gemma-3-4B baseline (78% vs 42% on v0_dev)
+│   └── PHASE3_TRAINING_GUIDE.md             # Google Colab A100/L4 SFT + GRPO + GGUF and local MLX guide
 ├── schemas/
 │   ├── offline_draft_v1.schema.json         # Lean draft contract (answer_grounding, offline_uncertainty, pending_checks)
 │   └── reconciliation_v1.schema.json        # Online reconciliation + structured diff contract
@@ -101,6 +102,13 @@ offline-first-llm/
 │   ├── probe_base_model.py                  # Probes Qwen3-4B locally to map real blind spots + token entropy
 │   ├── build_sft_dataset.py                 # 5-bucket ChatML SFT generator (train.jsonl + val.jsonl)
 │   └── validate_sft_dataset.py              # Strict contract, 0% PII, and 4-gram Jaccard anti-contamination auditor
+├── training/
+│   ├── rewards.py                           # Programmatic GRPO reward (format, privacy, asymmetric deferral, Brier)
+│   ├── prep_training_data.py                # Exporters for MLX LoRA and TRL GRPO prompt datasets
+│   ├── train_sft_mlx.py                     # Local Apple Silicon LoRA SFT launcher (mlx-lm)
+│   ├── train_sft_trl.py                     # Google Colab / CUDA LoRA & QLoRA SFT trainer (TRL + PEFT)
+│   ├── train_grpo_trl.py                    # Google Colab / CUDA GRPO calibration RL trainer
+│   └── merge_and_export_gguf.sh             # Merge & quantize HF checkpoint to GGUF Q4_K_M
 ├── evals/
 │   ├── datasets/v0_dev.jsonl                # 100-item development split (20 per bucket)
 │   ├── datasets/v1_test.jsonl               # 200-item strictly disjoint held-out test split (40 per bucket)
@@ -109,16 +117,16 @@ offline-first-llm/
 │   ├── retrieval.py                         # Pure-Python Okapi BM25 retriever (Recall@3 query utility grading)
 │   ├── grader.py                            # Negation-aware deterministic grader + 95% bootstrap CIs
 │   └── runner.py                            # OpenAI-compatible HTTP runner + deterministic mock backends
-└── tests/                                   # Unit and end-to-end harness tests (40 tests)
+└── tests/                                   # Unit and end-to-end harness tests (46 tests)
 ```
 
-Planned next directories: `training/` (Phase 3 LoRA SFT + GRPO), `calibration/` (Phase 4 `< 1 ms` calibrator), and `cli/` (Phase 5 local offline-to-online CLI).
+Planned next directories: `calibration/` (Phase 4 `< 1 ms` calibrator) and `cli/` (Phase 5 local offline-to-online CLI).
 
 ---
 
 ## Roadmap
 
-Read the full implementation plan in [`docs/PLAN.md`](docs/PLAN.md) and the Phase 1 base-model comparison in [`docs/PHASE1_BASELINE.md`](docs/PHASE1_BASELINE.md).
+Read the full implementation plan in [`docs/PLAN.md`](docs/PLAN.md), the Phase 1 base-model comparison in [`docs/PHASE1_BASELINE.md`](docs/PHASE1_BASELINE.md), and the Phase 3 Colab/Mac training guide in [`docs/PHASE3_TRAINING_GUIDE.md`](docs/PHASE3_TRAINING_GUIDE.md).
 
 ## License
 
