@@ -86,6 +86,7 @@ PYTHONPATH=src:. python3 -m data.validate_sft_dataset \
 ```text
 offline-first-llm/
 ├── docs/
+│   ├── LEARNING_GUIDE.md                    # Plain-English Android-to-AI & robotics guide with toy examples
 │   ├── PLAN.md                              # Phased roadmap, dataset design, RL rewards, and release gates
 │   ├── PHASE1_BASELINE.md                   # Live Qwen3-4B vs Gemma-3-4B baseline (78% vs 42% on v0_dev)
 │   └── PHASE3_TRAINING_GUIDE.md             # Google Colab A100/L4 SFT + GRPO + GGUF and local MLX guide
@@ -124,9 +125,12 @@ Planned next directories: `calibration/` (Phase 4 `< 1 ms` calibrator) and `cli/
 
 ---
 
-## Roadmap
+## Documentation
 
-Read the full implementation plan in [`docs/PLAN.md`](docs/PLAN.md), the Phase 1 base-model comparison in [`docs/PHASE1_BASELINE.md`](docs/PHASE1_BASELINE.md), and the Phase 3 Colab/Mac training guide in [`docs/PHASE3_TRAINING_GUIDE.md`](docs/PHASE3_TRAINING_GUIDE.md).
+- **[Android-to-AI & Robotics Learning Guide](docs/LEARNING_GUIDE.md)** – Plain-English walkthrough of every ML concept, numerical toy examples, glossary, and how each pattern transfers to robotics.
+- **[Implementation Plan](docs/PLAN.md)** – Full 5-phase roadmap, release gates, risks, and compute estimates.
+- **[Phase 1 Baseline Report](docs/PHASE1_BASELINE.md)** – Live `Qwen3-4B` vs. `Gemma-3-4B` comparison on `v0_dev.jsonl`.
+- **[Phase 3 Training Guide](docs/PHASE3_TRAINING_GUIDE.md)** – Copy-paste Google Colab A100/L4 SFT + GRPO + GGUF instructions and free local Apple Silicon `mlx-lm` path.
 
 ## License
 
