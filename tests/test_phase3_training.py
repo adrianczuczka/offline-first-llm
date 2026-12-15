@@ -256,6 +256,49 @@ class TestPhase3PrepAndDryRunLaunchers(unittest.TestCase):
                 0,
             )
 
+    def test_colab_notebook_is_valid_nbformat_and_parses_cleanly(self) -> None:
+        import ast
+
+        nb_path = Path("training/offline_first_llm_phase3_colab.ipynb")
+        raw = nb_path.read_text(encoding="utf-8")
+        self.assertNotIn("\u2014", raw)
+        nb = json.loads(raw)
+        self.assertEqual(nb.get("nbformat"), 4)
+        self.assertGreaterEqual(len(nb.get("cells", [])), 10)
+
+        joined_code = []
+        for cell in nb["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            src = "".join(cell["source"])
+            joined_code.append(src)
+            # Skip IPython shell magic lines and their backslash continuations
+            py_lines = []
+            in_shell = False
+            for line in src.splitlines():
+                stripped = line.lstrip()
+                if in_shell:
+                    in_shell = line.rstrip().endswith("\\")
+                    continue
+                if stripped.startswith(("!", "%")):
+                    in_shell = line.rstrip().endswith("\\")
+                    continue
+                py_lines.append(line)
+            if py_lines:
+                ast.parse("\n".join(py_lines))
+
+        all_code = "\n".join(joined_code)
+        for required_module in (
+            "data.build_sft_dataset",
+            "data.validate_sft_dataset",
+            "training.prep_training_data",
+            "training.train_sft_trl",
+            "training.train_grpo_trl",
+            "training.eval_hf_local",
+            "training/merge_and_export_gguf.sh",
+        ):
+            self.assertIn(required_module, all_code)
+
 
 if __name__ == "__main__":
     unittest.main()

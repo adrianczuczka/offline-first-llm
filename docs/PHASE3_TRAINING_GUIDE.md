@@ -18,7 +18,7 @@ Phase 3 teaches `Qwen3-4B` the offline-first behaviors using the `4,500` trainin
 
 ## Path A: Google Colab A100 / L4 (Recommended for SFT + GRPO + GGUF)
 
-Open a new Google Colab notebook, select **Runtime → Change runtime type → A100 GPU** (or **L4 GPU** with `--qlora-4bit`), and run these cells in order.
+You can open the pre-built notebook [`training/offline_first_llm_phase3_colab.ipynb`](../training/offline_first_llm_phase3_colab.ipynb) directly in Google Colab (with automatic A100/L4 GPU detection and Google Drive backups), or copy-paste the cells below into a new notebook. Select **Runtime -> Change runtime type -> A100 GPU** (or **L4 GPU** with `--qlora-4bit`), and run the cells in order.
 
 ### Cell 1 – Mount Drive, clone private repo safely, and install GPU dependencies
 
