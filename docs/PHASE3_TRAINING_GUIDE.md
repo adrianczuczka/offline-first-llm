@@ -20,20 +20,35 @@ Phase 3 teaches `Qwen3-4B` the offline-first behaviors using the `4,500` trainin
 
 Open a new Google Colab notebook, select **Runtime → Change runtime type → A100 GPU** (or **L4 GPU** with `--qlora-4bit`), and run these cells in order.
 
-### Cell 1 – Clone repo, mount Drive (optional for saving checkpoints), and install GPU dependencies
+### Cell 1 – Mount Drive, clone private repo safely, and install GPU dependencies
 
 ```python
+import getpass, os, subprocess
 from google.colab import drive
+
 drive.mount("/content/drive")
 
-!git clone https://github.com/adrianczuczka/offline-first-llm.git
+gh_token = getpass.getpass("GitHub fine-grained token (read-only access to offline-first-llm): ")
+subprocess.run(
+    ["git", "clone", f"https://{gh_token}@github.com/adrianczuczka/offline-first-llm.git", "/content/offline-first-llm"],
+    check=True,
+)
+del gh_token
 %cd /content/offline-first-llm
 !pip install -q -r training/requirements-gpu.txt
 ```
 
-*(Because `offline-first-llm` is private, authenticate first with a fine-grained GitHub token or upload the zip/repo folder from your Mac, and upload `data/generated/qwen3_4b_probe_traces.jsonl` into `/content/offline-first-llm/data/generated/` so Phase 2 uses your real `Qwen3-4B` probe traces.)*
+### Cell 2 – Upload your Mac's `qwen3_4b_probe_traces.jsonl`, then build & audit the 5,000-row dataset
 
-### Cell 2 – Rebuild & audit the 5,000-row SFT dataset + prepare GRPO prompts
+```python
+import os, shutil
+from google.colab import files
+
+os.makedirs("data/generated", exist_ok=True)
+uploaded = files.upload()  # Select data/generated/qwen3_4b_probe_traces.jsonl from your Mac
+for fname in uploaded:
+    shutil.move(fname, "data/generated/qwen3_4b_probe_traces.jsonl")
+```
 
 ```bash
 !PYTHONPATH=src:. python3 -m data.build_sft_dataset \
@@ -52,10 +67,9 @@ drive.mount("/content/drive")
   --grpo-max 1500
 ```
 
-### Cell 3 – Stage 3a: LoRA SFT on `Qwen/Qwen3-4B` (~15–25 min on A100)
+### Cell 3 – Stage 3a: LoRA SFT on `Qwen/Qwen3-4B` (~15–25 min on A100) + instant 1-min dev eval
 
 ```bash
-# On A100 (40GB/80GB): full bf16 LoRA
 !PYTHONPATH=src:. python3 -m training.train_sft_trl \
   --model Qwen/Qwen3-4B \
   --train data/generated/sft_poc_v1/train.jsonl \
@@ -69,7 +83,16 @@ drive.mount("/content/drive")
 
 *(If running on a 24GB **Colab L4** instead of an A100, add `--qlora-4bit --batch-size 2 --grad-accumulation 8`.)*
 
-### Cell 4 – Stage 3b: GRPO Calibration RL on top of the SFT checkpoint (~45–90 min on A100)
+Evaluate the SFT checkpoint right inside Colab (~1 min on A100) before starting GRPO:
+
+```bash
+!PYTHONPATH=src:. python3 -m training.eval_hf_local \
+  --model checkpoints/qwen3_4b_sft_merged \
+  --dataset evals/datasets/v0_dev.jsonl \
+  --output /content/drive/MyDrive/offline-first-llm/qwen3_4b_sft_bf16_dev.json
+```
+
+### Cell 4 – Stage 3b: GRPO Calibration RL (~45–90 min on A100) + instant 1-min dev eval
 
 ```bash
 !PYTHONPATH=src:. python3 -m training.train_grpo_trl \
@@ -79,6 +102,13 @@ drive.mount("/content/drive")
   --merge-output checkpoints/qwen3_4b_grpo_merged \
   --max-steps 300 \
   --num-generations 4
+```
+
+```bash
+!PYTHONPATH=src:. python3 -m training.eval_hf_local \
+  --model checkpoints/qwen3_4b_grpo_merged \
+  --dataset evals/datasets/v0_dev.jsonl \
+  --output /content/drive/MyDrive/offline-first-llm/qwen3_4b_grpo_bf16_dev.json
 ```
 
 ### Cell 5 – Stage 3c: Export 4-bit GGUF (`Q4_K_M`) and save to Google Drive
@@ -95,7 +125,7 @@ drive.mount("/content/drive")
   Q4_K_M
 ```
 
-*(You can also export `checkpoints/qwen3_4b_sft_merged` first so you can compare **Base → SFT-only → SFT+GRPO** cleanly on your MacBook Pro!)*
+*(You can also export `checkpoints/qwen3_4b_sft_merged` first so you can compare **Base → SFT-only → SFT+GRPO** cleanly at 4-bit quantization on your MacBook Pro!)*
 
 ---
 

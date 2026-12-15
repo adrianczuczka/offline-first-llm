@@ -243,6 +243,18 @@ class TestPhase3PrepAndDryRunLaunchers(unittest.TestCase):
                 ),
                 0,
             )
+            from training.eval_hf_local import main as eval_hf_main
+
+            self.assertEqual(
+                eval_hf_main(
+                    [
+                        "--model", "checkpoints/qwen3_4b_sft_merged",
+                        "--dataset", "evals/datasets/v0_dev.jsonl",
+                        "--dry-run",
+                    ]
+                ),
+                0,
+            )
 
 
 if __name__ == "__main__":
