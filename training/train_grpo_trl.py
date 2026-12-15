@@ -21,7 +21,12 @@ from typing import Any, Sequence
 
 from evals.grader import DEFAULT_CORPUS_PATH, load_benchmark
 from training.rewards import make_trl_grpo_reward_func
-from training.train_sft_trl import DEFAULT_LORA_TARGETS
+from training.train_sft_trl import (
+    DEFAULT_LORA_TARGETS,
+    filter_dataclass_kwargs,
+    model_dtype_kwargs,
+    supports_native_bf16,
+)
 
 
 def build_grpo_config_dict(args: argparse.Namespace) -> dict[str, Any]:
@@ -40,6 +45,7 @@ def build_grpo_config_dict(args: argparse.Namespace) -> dict[str, Any]:
         "max_completion_length": args.max_completion_length,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,
+        "qlora_4bit": args.qlora_4bit,
         "seed": args.seed,
     }
 
@@ -64,11 +70,18 @@ def run_grpo(args: argparse.Namespace) -> dict[str, Any]:
             "sample_invalid_reward": sample_score[0],
         }
 
+    import gc
+
     import torch
+    import transformers
     from datasets import Dataset
-    from peft import LoraConfig
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from peft import LoraConfig, prepare_model_for_kbit_training
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from trl import GRPOConfig, GRPOTrainer
+
+    use_bf16 = supports_native_bf16(torch)
+    use_fp16 = torch.cuda.is_available() and not use_bf16
+    compute_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else torch.float32)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
     if tokenizer.pad_token is None:
@@ -100,12 +113,24 @@ def run_grpo(args: argparse.Namespace) -> dict[str, Any]:
         ]
     )
 
+    quant_config = None
+    if args.qlora_4bit:
+        quant_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_compute_dtype=compute_dtype,
+        )
+
     model = AutoModelForCausalLM.from_pretrained(
         args.model,
-        torch_dtype=torch.bfloat16,
+        quantization_config=quant_config,
         device_map="auto",
         trust_remote_code=False,
+        **model_dtype_kwargs(transformers, compute_dtype),
     )
+    if args.qlora_4bit:
+        model = prepare_model_for_kbit_training(model)
 
     lora_cfg = LoraConfig(
         r=args.lora_r,
@@ -116,26 +141,31 @@ def run_grpo(args: argparse.Namespace) -> dict[str, Any]:
         target_modules=list(DEFAULT_LORA_TARGETS),
     )
 
-    grpo_cfg = GRPOConfig(
-        output_dir=str(out_dir),
-        max_steps=args.max_steps,
-        num_generations=args.num_generations,
-        per_device_train_batch_size=args.batch_size,
-        gradient_accumulation_steps=args.grad_accumulation,
-        learning_rate=args.learning_rate,
-        beta=args.beta,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
-        bf16=True,
-        gradient_checkpointing=True,
-        max_completion_length=args.max_completion_length,
-        temperature=0.7,
-        logging_steps=10,
-        save_steps=100,
-        save_total_limit=2,
-        seed=args.seed,
-        report_to="none",
+    grpo_kwargs = filter_dataclass_kwargs(
+        GRPOConfig,
+        {
+            "output_dir": str(out_dir),
+            "max_steps": args.max_steps,
+            "num_generations": args.num_generations,
+            "per_device_train_batch_size": args.batch_size,
+            "gradient_accumulation_steps": args.grad_accumulation,
+            "learning_rate": args.learning_rate,
+            "beta": args.beta,
+            "lr_scheduler_type": "cosine",
+            "warmup_steps": 15,
+            "bf16": use_bf16,
+            "fp16": use_fp16,
+            "gradient_checkpointing": True,
+            "max_completion_length": args.max_completion_length,
+            "temperature": 0.7,
+            "logging_steps": 10,
+            "save_steps": 100,
+            "save_total_limit": 2,
+            "seed": args.seed,
+            "report_to": "none",
+        },
     )
+    grpo_cfg = GRPOConfig(**grpo_kwargs)
 
     trainer = GRPOTrainer(
         model=model,
@@ -157,10 +187,28 @@ def run_grpo(args: argparse.Namespace) -> dict[str, Any]:
         "config": config,
     }
 
-    if args.merge_output:
+    if args.merge_output and not args.qlora_4bit:
         merged_dir = Path(args.merge_output)
         merged_dir.mkdir(parents=True, exist_ok=True)
         merged = trainer.model.merge_and_unload()
+        merged.save_pretrained(str(merged_dir))
+        tokenizer.save_pretrained(str(merged_dir))
+        result["merged_dir"] = str(merged_dir)
+    elif args.merge_output and args.qlora_4bit:
+        from peft import PeftModel
+
+        del trainer, model
+        gc.collect()
+        torch.cuda.empty_cache()
+        base_unquant = AutoModelForCausalLM.from_pretrained(
+            args.model,
+            device_map="auto",
+            trust_remote_code=False,
+            **model_dtype_kwargs(transformers, compute_dtype),
+        )
+        merged = PeftModel.from_pretrained(base_unquant, str(adapter_dir)).merge_and_unload()
+        merged_dir = Path(args.merge_output)
+        merged_dir.mkdir(parents=True, exist_ok=True)
         merged.save_pretrained(str(merged_dir))
         tokenizer.save_pretrained(str(merged_dir))
         result["merged_dir"] = str(merged_dir)
@@ -186,6 +234,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-completion-length", type=int, default=512)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument(
+        "--qlora-4bit",
+        action="store_true",
+        help="Enable 4-bit NF4 QLoRA for 16-24 GB GPUs (L4/T4).",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dry-run", action="store_true", help="Validate prompt dataset and reward function without GPU.")
     args = parser.parse_args(argv)

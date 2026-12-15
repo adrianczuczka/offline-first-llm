@@ -299,6 +299,32 @@ class TestPhase3PrepAndDryRunLaunchers(unittest.TestCase):
         ):
             self.assertIn(required_module, all_code)
 
+    def test_transformers_v5_compat_helpers(self) -> None:
+        from dataclasses import dataclass
+        from types import SimpleNamespace
+
+        from training.train_sft_trl import filter_dataclass_kwargs, model_dtype_kwargs
+
+        self.assertEqual(model_dtype_kwargs(SimpleNamespace(__version__="5.24.1"), "fp16"), {"dtype": "fp16"})
+        self.assertEqual(model_dtype_kwargs(SimpleNamespace(__version__="4.51.3"), "bf16"), {"torch_dtype": "bf16"})
+
+        @dataclass
+        class LegacyConfig:
+            output_dir: str
+            max_seq_length: int
+            warmup_steps: int
+
+        filtered = filter_dataclass_kwargs(
+            LegacyConfig,
+            {
+                "output_dir": "out",
+                "max_length": 1536,
+                "warmup_steps": 20,
+                "removed_field": True,
+            },
+        )
+        self.assertEqual(filtered, {"output_dir": "out", "max_seq_length": 1536, "warmup_steps": 20})
+
 
 if __name__ == "__main__":
     unittest.main()

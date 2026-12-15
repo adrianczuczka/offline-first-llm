@@ -68,6 +68,40 @@ def _format_chat_non_thinking(tokenizer: Any, messages: list[dict[str, str]]) ->
         )
 
 
+def supports_native_bf16(torch_mod: Any) -> bool:
+    """Return True on Ampere+ CUDA GPUs (A100/L4/H100); False on T4/Turing where fp16 is native."""
+    if not torch_mod.cuda.is_available():
+        return False
+    major, _minor = torch_mod.cuda.get_device_capability(0)
+    return int(major) >= 8
+
+
+def model_dtype_kwargs(transformers_mod: Any, dtype: Any) -> dict[str, Any]:
+    """Use `dtype=` on Transformers >= 5.0 and `torch_dtype=` on 4.x."""
+    version_str = getattr(transformers_mod, "__version__", "4.0.0")
+    try:
+        major = int(str(version_str).split(".", 1)[0])
+    except ValueError:
+        major = 4
+    return {"dtype": dtype} if major >= 5 else {"torch_dtype": dtype}
+
+
+def filter_dataclass_kwargs(config_cls: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter config kwargs to fields accepted by the installed TRL/Transformers version."""
+    import dataclasses
+
+    if not dataclasses.is_dataclass(config_cls):
+        return dict(kwargs)
+    valid_names = {f.name for f in dataclasses.fields(config_cls)}
+    filtered: dict[str, Any] = {}
+    for key, value in kwargs.items():
+        if key in valid_names:
+            filtered[key] = value
+        elif key == "max_length" and "max_seq_length" in valid_names:
+            filtered["max_seq_length"] = value
+    return filtered
+
+
 def run_sft(args: argparse.Namespace) -> dict[str, Any]:
     """Execute LoRA SFT training (or validate inputs when --dry-run is set)."""
     train_rows = load_benchmark(args.train)
@@ -83,11 +117,18 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
     if args.dry_run:
         return {"status": "dry_run_ok", "config": config}
 
+    import gc
+
     import torch
+    import transformers
     from datasets import Dataset
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, prepare_model_for_kbit_training
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
     from trl import SFTConfig, SFTTrainer
+
+    use_bf16 = supports_native_bf16(torch)
+    use_fp16 = torch.cuda.is_available() and not use_bf16
+    compute_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else torch.float32)
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=False)
     if tokenizer.pad_token is None:
@@ -106,15 +147,15 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
-            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_compute_dtype=compute_dtype,
         )
 
     model = AutoModelForCausalLM.from_pretrained(
         args.model,
         quantization_config=quant_config,
-        torch_dtype=torch.bfloat16,
         device_map="auto",
         trust_remote_code=False,
+        **model_dtype_kwargs(transformers, compute_dtype),
     )
     model.config.use_cache = False
     if args.qlora_4bit:
@@ -129,31 +170,36 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
         target_modules=list(DEFAULT_LORA_TARGETS),
     )
 
-    sft_cfg = SFTConfig(
-        output_dir=str(out_dir),
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=args.batch_size,
-        per_device_eval_batch_size=args.batch_size,
-        gradient_accumulation_steps=args.grad_accumulation,
-        learning_rate=args.learning_rate,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
-        weight_decay=0.01,
-        bf16=True,
-        gradient_checkpointing=True,
-        logging_steps=20,
-        eval_strategy="steps",
-        eval_steps=100,
-        save_strategy="steps",
-        save_steps=200,
-        save_total_limit=2,
-        load_best_model_at_end=True,
-        metric_for_best_model="eval_loss",
-        max_length=args.max_seq_length,
-        dataset_text_field="text",
-        seed=args.seed,
-        report_to="none",
+    sft_kwargs = filter_dataclass_kwargs(
+        SFTConfig,
+        {
+            "output_dir": str(out_dir),
+            "num_train_epochs": args.epochs,
+            "per_device_train_batch_size": args.batch_size,
+            "per_device_eval_batch_size": args.batch_size,
+            "gradient_accumulation_steps": args.grad_accumulation,
+            "learning_rate": args.learning_rate,
+            "lr_scheduler_type": "cosine",
+            "warmup_steps": 20,
+            "weight_decay": 0.01,
+            "bf16": use_bf16,
+            "fp16": use_fp16,
+            "gradient_checkpointing": True,
+            "logging_steps": 20,
+            "eval_strategy": "steps",
+            "eval_steps": 100,
+            "save_strategy": "steps",
+            "save_steps": 200,
+            "save_total_limit": 2,
+            "load_best_model_at_end": True,
+            "metric_for_best_model": "eval_loss",
+            "max_length": args.max_seq_length,
+            "dataset_text_field": "text",
+            "seed": args.seed,
+            "report_to": "none",
+        },
     )
+    sft_cfg = SFTConfig(**sft_kwargs)
 
     trainer = SFTTrainer(
         model=model,
@@ -183,15 +229,19 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
         tokenizer.save_pretrained(str(merged_dir))
         result["merged_dir"] = str(merged_dir)
     elif args.merge_output and args.qlora_4bit:
-        # Clean bf16 merge avoids dequantization artifacts when merging QLoRA adapters
+        # Clean unquantized merge avoids dequantization artifacts when merging QLoRA adapters
         from peft import PeftModel
 
         del trainer, model
+        gc.collect()
         torch.cuda.empty_cache()
-        base_bf16 = AutoModelForCausalLM.from_pretrained(
-            args.model, torch_dtype=torch.bfloat16, device_map="auto"
+        base_unquant = AutoModelForCausalLM.from_pretrained(
+            args.model,
+            device_map="auto",
+            trust_remote_code=False,
+            **model_dtype_kwargs(transformers, compute_dtype),
         )
-        merged = PeftModel.from_pretrained(base_bf16, str(adapter_dir)).merge_and_unload()
+        merged = PeftModel.from_pretrained(base_unquant, str(adapter_dir)).merge_and_unload()
         merged_dir = Path(args.merge_output)
         merged_dir.mkdir(parents=True, exist_ok=True)
         merged.save_pretrained(str(merged_dir))

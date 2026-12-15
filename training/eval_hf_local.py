@@ -61,7 +61,9 @@ class LocalTransformersBackend:
         top_logprobs: int = 5,
     ) -> None:
         import torch
+        import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
+        from training.train_sft_trl import model_dtype_kwargs, supports_native_bf16
 
         self.model_name = f"hf:{Path(model_path).name}" + (f"+{Path(adapter_path).name}" if adapter_path else "")
         self.max_new_tokens = max_new_tokens
@@ -73,11 +75,16 @@ class LocalTransformersBackend:
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
+        load_dtype = (
+            torch.bfloat16
+            if supports_native_bf16(torch)
+            else (torch.float16 if torch.cuda.is_available() else torch.float32)
+        )
         model = AutoModelForCausalLM.from_pretrained(
             model_path,
-            torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
             device_map="auto" if torch.cuda.is_available() else None,
             trust_remote_code=False,
+            **model_dtype_kwargs(transformers, load_dtype),
         )
         if adapter_path:
             from peft import PeftModel
