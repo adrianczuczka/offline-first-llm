@@ -28,12 +28,14 @@ from google.colab import drive
 
 drive.mount("/content/drive")
 
-gh_token = getpass.getpass("GitHub fine-grained token (read-only access to offline-first-llm): ")
-subprocess.run(
-    ["git", "clone", f"https://{gh_token}@github.com/adrianczuczka/offline-first-llm.git", "/content/offline-first-llm"],
-    check=True,
-)
-del gh_token
+gh_token = getpass.getpass("GitHub fine-grained token (read-only access to offline-first-llm): ").strip()
+clone_url = f"https://x-access-token:{gh_token}@github.com/adrianczuczka/offline-first-llm.git"
+proc = subprocess.run(["git", "clone", clone_url, "/content/offline-first-llm"], capture_output=True, text=True, check=False)
+stderr_safe = (proc.stderr or "").replace(gh_token, "[REDACTED]")
+del gh_token, clone_url
+if proc.returncode != 0:
+    raise RuntimeError(f"git clone failed (exit {proc.returncode}):\n{stderr_safe}")
+subprocess.run(["git", "-C", "/content/offline-first-llm", "remote", "set-url", "origin", "https://github.com/adrianczuczka/offline-first-llm.git"], check=True)
 %cd /content/offline-first-llm
 !pip install -q -r training/requirements-gpu.txt
 ```
