@@ -55,6 +55,8 @@ class OpenAICompatibleBackend:
         max_tokens: int = 768,
         request_logprobs: bool = True,
         top_logprobs: int = 5,
+        disable_thinking: bool = False,
+        json_mode: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
@@ -63,6 +65,8 @@ class OpenAICompatibleBackend:
         self.max_tokens = max_tokens
         self.request_logprobs = request_logprobs
         self.top_logprobs = top_logprobs
+        self.disable_thinking = disable_thinking
+        self.json_mode = json_mode
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
@@ -89,16 +93,29 @@ class OpenAICompatibleBackend:
         if self.request_logprobs:
             payload["logprobs"] = True
             payload["top_logprobs"] = self.top_logprobs
+        if self.disable_thinking:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
 
         start = time.perf_counter()
         try:
             body = self._post_chat(payload)
         except urllib.error.HTTPError as exc:
-            if self.request_logprobs and exc.code in {400, 422}:
-                payload.pop("logprobs", None)
-                payload.pop("top_logprobs", None)
-                self.request_logprobs = False
-                body = self._post_chat(payload)
+            if exc.code in {400, 422} and (self.request_logprobs or self.disable_thinking):
+                if self.request_logprobs:
+                    payload.pop("logprobs", None)
+                    payload.pop("top_logprobs", None)
+                    self.request_logprobs = False
+                try:
+                    body = self._post_chat(payload)
+                except urllib.error.HTTPError as exc2:
+                    if exc2.code in {400, 422} and self.disable_thinking:
+                        payload.pop("chat_template_kwargs", None)
+                        self.disable_thinking = False
+                        body = self._post_chat(payload)
+                    else:
+                        raise
             else:
                 raise
         latency_ms = (time.perf_counter() - start) * 1000.0
@@ -432,6 +449,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional cap on total number of items to evaluate.",
     )
     parser.add_argument(
+        "--disable-thinking",
+        action="store_true",
+        help="Send chat_template_kwargs.enable_thinking=false (recommended for Qwen3 models).",
+    )
+    parser.add_argument(
+        "--json-mode",
+        action="store_true",
+        help="Send response_format={'type': 'json_object'} to constrain decoding.",
+    )
+    parser.add_argument(
         "--output",
         default=None,
         help="Optional path to write full JSON evaluation report.",
@@ -446,6 +473,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_url=args.base_url,
             model_name=args.model,
             api_key=args.api_key,
+            disable_thinking=args.disable_thinking,
+            json_mode=args.json_mode,
         )
 
     report = run_evaluation(
