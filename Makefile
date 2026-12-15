@@ -1,4 +1,4 @@
-.PHONY: test eval-mock eval-dev-mock build-datasets eval-check
+.PHONY: test eval-mock eval-dev-mock build-datasets eval-check sft-poc-dryrun
 
 PYTHONPATH := src:.
 
@@ -16,3 +16,8 @@ build-datasets:
 
 eval-check:
 	PYTHONPATH=$(PYTHONPATH) python3 -m unittest tests.test_dataset_integrity -v
+
+sft-poc-dryrun:
+	PYTHONPATH=$(PYTHONPATH) python3 -m data.probe_base_model --backend mock --output /tmp/mock_probe_traces.jsonl
+	PYTHONPATH=$(PYTHONPATH) python3 -m data.build_sft_dataset --probe-traces /tmp/mock_probe_traces.jsonl --target-size 5000 --output-dir /tmp/sft_poc_v1
+	PYTHONPATH=$(PYTHONPATH) python3 -m data.validate_sft_dataset --train /tmp/sft_poc_v1/train.jsonl --val /tmp/sft_poc_v1/val.jsonl
