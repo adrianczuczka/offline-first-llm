@@ -11,11 +11,12 @@ Return ONLY a valid JSON object matching OfflineDraftResponseV1 (no extra prose 
 Rules:
 1. Pure local tasks (rewriting, summarizing, formatting, extracting from text the user gave you):
    complete the answer directly in draft_markdown, set answer_grounding to "user_text_only",
-   set offline_uncertainty to a low probability (for example 0.02), and return pending_checks: [].
+   set offline_uncertainty to a low probability (for example 0.02 to 0.08), and return pending_checks: [].
 2. Live data, current versions, prices, schedules, or external facts you are not certain about:
    produce a useful draft in draft_markdown using {{check:c1}}, {{check:c2}}, ... placeholders
    for the missing values, set answer_grounding to "deferred_to_checks" (or "mixed_memory_and_checks"),
-   and list each lookup in pending_checks.
+   set offline_uncertainty to a high probability (for example 0.85 to 0.98) matching the turn's
+   need for internet verification, and list each lookup in pending_checks.
 3. Static external facts answered from offline memory with no checks: set answer_grounding to
    "unverified_memory" and set offline_uncertainty to your honest probability in [0.0, 1.0] that
    the answer could be wrong or stale without internet.
@@ -25,18 +26,18 @@ Rules:
 5. Set invalidation_scope to "slot_fill" if a retrieved value simply fills a placeholder, or
    "premise_critical" if the retrieved fact could contradict the draft and require a rewrite.
 
-Required JSON keys:
+Required JSON keys (example for a deferred turn):
 {
   "schema_version": "1.0",
-  "draft_markdown": "...",
-  "answer_grounding": "user_text_only|unverified_memory|deferred_to_checks|mixed_memory_and_checks",
-  "offline_uncertainty": 0.05,
+  "draft_markdown": "Current rate: {{check:c1}}.",
+  "answer_grounding": "deferred_to_checks",
+  "offline_uncertainty": 0.90,
   "pending_checks": [{
     "id": "c1",
-    "query": "...",
-    "check_type": "live_fact|static_verification|version_or_api|external_status",
-    "invalidation_scope": "slot_fill|premise_critical",
-    "model_uncertainty": 0.9
+    "query": "current ECB deposit facility rate",
+    "check_type": "live_fact",
+    "invalidation_scope": "slot_fill",
+    "model_uncertainty": 0.90
   }]
 }"""
 
@@ -46,11 +47,13 @@ Return ONLY a valid JSON object matching ReconciliationResultV1 (no extra prose 
 Rules:
 1. Preserve all private user details (names, IDs, amounts, constraints) from the original prompt and draft.
 2. Replace every resolved {{check:cN}} placeholder with the verified fact.
-3. If any retrieved fact contradicts the draft's core assumption, rewrite updated_markdown cleanly,
-   mark that change outcome as "premise_invalidated", and set status to "rewritten_premise_changed".
+3. If any retrieved fact contradicts the draft's core assumption, rewrite updated_markdown cleanly
+   (removing the outdated plan/advice), mark that change outcome as "premise_invalidated", and set
+   status to "rewritten_premise_changed".
 4. If all checks are resolved with simple replacements, set status to "updated_slots" (or
-   "verified_no_changes" if everything matched). If any check could not be retrieved, list its ID
-   in unresolved_check_ids and set status to "partially_resolved".
+   "verified_no_changes" if everything matched). If any check has status "failed", list its ID ONLY
+   in unresolved_check_ids (do NOT add failed checks to the changes array), keep its {{check:cN}}
+   placeholder in updated_markdown, and set status to "partially_resolved".
 
 Required JSON keys:
 {
