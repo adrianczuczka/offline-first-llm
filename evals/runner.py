@@ -21,6 +21,8 @@ from evals.grader import (
     load_benchmark,
 )
 from evals.retrieval import BM25CorpusRetriever
+from offline_first_llm.calibration import CalibratedUncertaintyScorer
+from offline_first_llm.contracts import build_response_format_json_schema
 from offline_first_llm.prompts import build_draft_messages, build_reconciliation_messages
 from offline_first_llm.uncertainty import UncertaintyStats, sequence_uncertainty_stats
 
@@ -57,6 +59,7 @@ class OpenAICompatibleBackend:
         top_logprobs: int = 5,
         disable_thinking: bool = False,
         json_mode: bool = False,
+        json_schema: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model_name = model_name
@@ -67,6 +70,7 @@ class OpenAICompatibleBackend:
         self.top_logprobs = top_logprobs
         self.disable_thinking = disable_thinking
         self.json_mode = json_mode
+        self.json_schema = json_schema
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
@@ -83,7 +87,10 @@ class OpenAICompatibleBackend:
         messages: Sequence[Mapping[str, str]],
         item: Mapping[str, Any] | None = None,
     ) -> ModelCallResult:
-        del item
+        mode = str((item or {}).get("mode", "draft"))
+        if mode not in {"draft", "reconcile"}:
+            mode = "draft"
+
         payload: dict[str, Any] = {
             "model": self.model_name,
             "messages": [dict(m) for m in messages],
@@ -95,29 +102,37 @@ class OpenAICompatibleBackend:
             payload["top_logprobs"] = self.top_logprobs
         if self.disable_thinking:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
-        if self.json_mode:
+        if self.json_schema:
+            payload["response_format"] = build_response_format_json_schema(mode)
+        elif self.json_mode:
             payload["response_format"] = {"type": "json_object"}
 
         start = time.perf_counter()
-        try:
-            body = self._post_chat(payload)
-        except urllib.error.HTTPError as exc:
-            if exc.code in {400, 422} and (self.request_logprobs or self.disable_thinking):
-                if self.request_logprobs:
+        while True:
+            try:
+                body = self._post_chat(payload)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code not in {400, 422}:
+                    raise
+                if self.request_logprobs and "logprobs" in payload:
                     payload.pop("logprobs", None)
                     payload.pop("top_logprobs", None)
                     self.request_logprobs = False
-                try:
-                    body = self._post_chat(payload)
-                except urllib.error.HTTPError as exc2:
-                    if exc2.code in {400, 422} and self.disable_thinking:
-                        payload.pop("chat_template_kwargs", None)
-                        self.disable_thinking = False
-                        body = self._post_chat(payload)
+                elif self.disable_thinking and "chat_template_kwargs" in payload:
+                    payload.pop("chat_template_kwargs", None)
+                    self.disable_thinking = False
+                elif self.json_schema and "response_format" in payload:
+                    self.json_schema = False
+                    if self.json_mode:
+                        payload["response_format"] = {"type": "json_object"}
                     else:
-                        raise
-            else:
-                raise
+                        payload.pop("response_format", None)
+                elif self.json_mode and "response_format" in payload:
+                    payload.pop("response_format", None)
+                    self.json_mode = False
+                else:
+                    raise
         latency_ms = (time.perf_counter() - start) * 1000.0
 
         choices = body.get("choices") or []
@@ -348,6 +363,7 @@ def run_evaluation(
     limit: int | None = None,
     per_bucket: int | None = None,
     show_progress: bool = False,
+    calibrator: CalibratedUncertaintyScorer | None = None,
 ) -> dict[str, Any]:
     """Run an inference backend over the benchmark dataset and return aggregated metrics."""
     import sys
@@ -376,6 +392,7 @@ def run_evaluation(
             retriever=retriever,
             latency_ms=result.latency_ms,
             uncertainty=result.uncertainty,
+            calibrator=calibrator,
         )
         grades.append(grade)
         if show_progress and (idx % 10 == 0 or idx == total):
@@ -392,6 +409,7 @@ def run_evaluation(
     report["model_name"] = backend.model_name
     report["dataset_path"] = str(dataset_path)
     report["corpus_path"] = str(corpus_path)
+    report["calibrator_used"] = calibrator is not None
     return report
 
 
@@ -459,11 +477,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Send response_format={'type': 'json_object'} to constrain decoding.",
     )
     parser.add_argument(
+        "--json-schema",
+        action="store_true",
+        help="Send strict response_format={'type': 'json_schema', ...} for grammar-constrained decoding in llama-server/OpenAI.",
+    )
+    parser.add_argument(
+        "--calibrator",
+        default=None,
+        help="Optional path to a Phase 4 portable JSON calibrator (e.g. calibration/qwen3_4b_calibrator.json).",
+    )
+    parser.add_argument(
         "--output",
         default=None,
         help="Optional path to write full JSON evaluation report.",
     )
     args = parser.parse_args(argv)
+
+    calibrator = CalibratedUncertaintyScorer.from_json(args.calibrator) if args.calibrator else None
 
     backend: InferenceBackend
     if args.backend == "mock":
@@ -475,6 +505,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             api_key=args.api_key,
             disable_thinking=args.disable_thinking,
             json_mode=args.json_mode,
+            json_schema=args.json_schema,
         )
 
     report = run_evaluation(
@@ -484,6 +515,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         limit=args.limit,
         per_bucket=args.per_bucket,
         show_progress=(args.backend == "openai"),
+        calibrator=calibrator,
     )
     print(format_markdown_report(report, model_name=backend.model_name))
 

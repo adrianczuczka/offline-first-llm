@@ -530,3 +530,126 @@ def validate_reconciliation(
         semantic_errors=tuple(semantic_errors),
         parsed=parsed_obj,
     )
+
+
+def _normalize_schema_for_grammar(node: Any) -> Any:
+    """Strip metadata keys and convert `const` to single-value `enum` for GBNF/OpenAI compatibility."""
+    if isinstance(node, list):
+        return [_normalize_schema_for_grammar(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in {"$schema", "$id", "title", "description", "format"}:
+            continue
+        if key == "const":
+            out["enum"] = [value]
+        else:
+            out[key] = _normalize_schema_for_grammar(value)
+    return out
+
+
+_FALLBACK_DRAFT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "schema_version",
+        "draft_markdown",
+        "answer_grounding",
+        "offline_uncertainty",
+        "pending_checks",
+    ],
+    "properties": {
+        "schema_version": {"type": "string", "enum": [SCHEMA_VERSION]},
+        "draft_markdown": {"type": "string", "minLength": 1},
+        "answer_grounding": {"type": "string", "enum": sorted(ANSWER_GROUNDINGS)},
+        "offline_uncertainty": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        "pending_checks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "id",
+                    "query",
+                    "check_type",
+                    "invalidation_scope",
+                    "model_uncertainty",
+                ],
+                "properties": {
+                    "id": {"type": "string", "pattern": "^c[0-9]+$"},
+                    "query": {"type": "string", "minLength": 3, "maxLength": 240},
+                    "check_type": {"type": "string", "enum": sorted(CHECK_TYPES)},
+                    "invalidation_scope": {"type": "string", "enum": sorted(INVALIDATION_SCOPES)},
+                    "model_uncertainty": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                },
+            },
+        },
+    },
+}
+
+_FALLBACK_RECONCILE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "schema_version",
+        "status",
+        "updated_markdown",
+        "changes",
+        "unresolved_check_ids",
+    ],
+    "properties": {
+        "schema_version": {"type": "string", "enum": [SCHEMA_VERSION]},
+        "status": {"type": "string", "enum": sorted(RECONCILIATION_STATUSES)},
+        "updated_markdown": {"type": "string", "minLength": 1},
+        "changes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["check_id", "outcome", "summary"],
+                "properties": {
+                    "check_id": {"type": "string", "pattern": "^c[0-9]+$"},
+                    "outcome": {"type": "string", "enum": sorted(RECONCILIATION_OUTCOMES)},
+                    "summary": {"type": "string", "minLength": 1, "maxLength": 300},
+                    "source_urls": {"type": "array", "items": {"type": "string"}},
+                },
+            },
+        },
+        "unresolved_check_ids": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^c[0-9]+$"},
+        },
+    },
+}
+
+
+def get_contract_json_schema(mode: str) -> dict[str, Any]:
+    """Return a GBNF/OpenAI-compatible JSON Schema for 'draft' or 'reconcile' mode."""
+    from pathlib import Path
+
+    if mode not in {"draft", "reconcile"}:
+        raise ValueError(f"Unsupported contract mode: {mode!r}")
+    schema_filename = (
+        "offline_draft_v1.schema.json" if mode == "draft" else "reconciliation_v1.schema.json"
+    )
+    repo_schema_path = Path(__file__).resolve().parents[2] / "schemas" / schema_filename
+    if repo_schema_path.exists():
+        raw = json.loads(repo_schema_path.read_text(encoding="utf-8"))
+        return _normalize_schema_for_grammar(raw)
+    return json.loads(
+        json.dumps(_FALLBACK_DRAFT_SCHEMA if mode == "draft" else _FALLBACK_RECONCILE_SCHEMA)
+    )
+
+
+def build_response_format_json_schema(mode: str) -> dict[str, Any]:
+    """Build an OpenAI/llama-server response_format payload enforcing strict JSON Schema decoding."""
+    name = "offline_draft_v1" if mode == "draft" else "reconciliation_v1"
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": name,
+            "strict": True,
+            "schema": get_contract_json_schema(mode),
+        },
+    }

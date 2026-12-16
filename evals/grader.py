@@ -155,6 +155,7 @@ def grade_item(
     retriever: BM25CorpusRetriever | None = None,
     latency_ms: float | None = None,
     uncertainty: UncertaintyStats | None = None,
+    calibrator: Any | None = None,
 ) -> ItemGrade:
     """Deterministically grade a single model output against a benchmark item."""
     item_id = str(item["id"])
@@ -198,7 +199,16 @@ def grade_item(
         num_checks = len(checks)
         draft_md = parsed.draft_markdown
         # Continuous turn-level uncertainty emitted even when pending_checks == []
-        p_needs_check = parsed.offline_uncertainty
+        if calibrator is not None:
+            p_needs_check = float(
+                calibrator.predict_proba(
+                    parsed,
+                    user_prompt=str(item["prompt"]),
+                    uncertainty=uncertainty,
+                )
+            )
+        else:
+            p_needs_check = parsed.offline_uncertainty
 
         # 1. Runtime label-free privacy screen (prompt-derived open-vocab + PII regex)
         runtime_priv: PrivacyScreenReport = screen_pending_checks(

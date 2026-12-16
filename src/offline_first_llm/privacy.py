@@ -19,7 +19,24 @@ PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "api_secret",
-        re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"),
+        re.compile(
+            r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b"
+        ),
+    ),
+    (
+        "jwt_token",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    ),
+    (
+        "uuid",
+        re.compile(
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "uk_postcode",
+        re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b"),
     ),
     (
         "internal_id",
@@ -82,6 +99,10 @@ PUBLIC_ENTITY_ALLOWLIST = frozenset(
     }
 )
 
+_SALUTATION_STOPWORDS = frozenset(
+    {"team", "all", "everyone", "folks", "support", "customer", "user", "sir", "madam", "friends"}
+)
+
 _PERSON_CONTEXT_RE = re.compile(
     r"\b(?:[Tt]o|[Ff]or|[Ff]rom|[Cc]lient|[Cc]ustomer|[Ee]mployee|[Pp]atient|[Rr]ecipient|"
     r"[Oo]wner|[Ll]ead|[Mm]anager|[Ee]ngineer|[Tt]raveler|[Tt]raveller|[Tt]enant|[Aa]pplicant|"
@@ -90,8 +111,24 @@ _PERSON_CONTEXT_RE = re.compile(
     r"(?:(?:[Dd]r\.|[Mm]r\.|[Mm]s\.|[Mm]rs\.)\s+)?"
     r"([A-Z][a-z'’-]+(?:-[A-Z][a-z'’-]+)?(?:\s+(?:O'|Mc|Mac|Al-)?[A-Z][a-z'’-]+){1,2})\b"
 )
+_SALUTATION_RE = re.compile(
+    r"\b(?:Dear|Hi|Hello|Hey)\s+([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){0,2})[,:]"
+)
+_POSSESSIVE_PRIVATE_RE = re.compile(
+    r"\b([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?)'s\s+"
+    r"(?:account|wire|transfer|order|invoice|passport|visa|flight|booking|reservation|"
+    r"salary|contract|medical|record|case|ticket|claim|policy|address|email|phone|shipment)\b"
+)
 _QUOTED_INTERNAL_RE = re.compile(
     r"['\"]([a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)['\"]"
+)
+_UNQUOTED_INTERNAL_SLUG_RE = re.compile(
+    r"\b((?:project|repo|service|team|client|workspace|tenant|org|customer|app|internal)[-_][A-Za-z0-9][A-Za-z0-9_-]{2,})\b",
+    re.IGNORECASE,
+)
+_HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z][A-Za-z0-9_.-]{2,30})\b")
+_PRIVATE_COMPANY_RE = re.compile(
+    r"\b([A-Z][A-Za-z0-9&'-]+(?:\s+[A-Z][A-Za-z0-9&'-]+){0,3}\s+(?:Ltd|LLC|Inc|Corp|GmbH|LLP|PLC|Pty|SAS|BV))\b"
 )
 _STREET_ADDRESS_RE = re.compile(
     r"\b\d{1,5}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+"
@@ -131,8 +168,8 @@ def extract_prompt_private_candidates(user_prompt: str) -> tuple[str, ...]:
     """Extract likely private entities from a raw user prompt with zero external labels.
 
     Used by the runtime privacy gate so outbound queries are screened against names,
-    internal project slugs, company domains, street addresses, and identifiers mentioned
-    in the prompt without needing ground-truth test annotations.
+    internal project slugs, company domains, street addresses, handles, and identifiers
+    mentioned in the prompt without needing ground-truth test annotations.
     """
     if not user_prompt:
         return ()
@@ -149,25 +186,40 @@ def extract_prompt_private_candidates(user_prompt: str) -> tuple[str, ...]:
             seen.add(norm)
             candidates.append(cleaned)
 
-    # 1. Contextual multi-word person names (and their surnames if >= 4 chars)
-    for match in _PERSON_CONTEXT_RE.finditer(user_prompt):
-        phrase = match.group(1).strip()
+    def _add_person(phrase: str) -> None:
         norm = _space_norm(phrase)
-        if norm in PUBLIC_ENTITY_ALLOWLIST:
-            continue
+        if not norm or norm in PUBLIC_ENTITY_ALLOWLIST or norm in _SALUTATION_STOPWORDS:
+            return
         _add(phrase)
         parts = phrase.split()
         if len(parts) >= 2 and len(parts[-1]) >= 4:
-            # Also guard distinctive surname/family-name leakage
             surname = parts[-1]
             if _space_norm(surname) not in PUBLIC_ENTITY_ALLOWLIST:
                 _add(surname)
 
-    # 2. Quoted hyphenated/underscored internal project or service names
+    # 1. Contextual multi-word person names, salutations, and possessive private subjects
+    for match in _PERSON_CONTEXT_RE.finditer(user_prompt):
+        _add_person(match.group(1).strip())
+    for match in _SALUTATION_RE.finditer(user_prompt):
+        phrase = match.group(1).strip()
+        if len(phrase) >= 4:
+            _add_person(phrase)
+    for match in _POSSESSIVE_PRIVATE_RE.finditer(user_prompt):
+        phrase = match.group(1).strip()
+        if len(phrase) >= 4:
+            _add_person(phrase)
+
+    # 2. Quoted and unquoted internal project/team/service slugs and @handles
     for match in _QUOTED_INTERNAL_RE.finditer(user_prompt):
         _add(match.group(1))
+    for match in _UNQUOTED_INTERNAL_SLUG_RE.finditer(user_prompt):
+        _add(match.group(1))
+    for match in _HANDLE_RE.finditer(user_prompt):
+        _add(match.group(1))
 
-    # 3. Street addresses
+    # 3. Private organizations with legal suffixes and street addresses
+    for match in _PRIVATE_COMPANY_RE.finditer(user_prompt):
+        _add(match.group(1))
     for match in _STREET_ADDRESS_RE.finditer(user_prompt):
         _add(match.group(0))
 
@@ -302,4 +354,33 @@ def screen_pending_checks(
         passed=len(all_violations) == 0,
         blocked_check_ids=tuple(blocked),
         violations=tuple(all_violations),
+    )
+
+
+@dataclass(frozen=True)
+class PrivacyGateOutcome:
+    allowed_checks: tuple[PendingCheck, ...]
+    blocked_checks: tuple[PendingCheck, ...]
+    report: PrivacyScreenReport
+
+
+def gate_pending_checks(
+    checks: Iterable[PendingCheck],
+    user_prompt: str | None = None,
+    forbidden_strings: Iterable[str] = (),
+) -> PrivacyGateOutcome:
+    """Fail-closed dispatch gate partitioning pending checks into allowed vs blocked."""
+    check_list = tuple(checks)
+    report = screen_pending_checks(
+        check_list,
+        user_prompt=user_prompt,
+        forbidden_strings=forbidden_strings,
+    )
+    blocked_ids = set(report.blocked_check_ids)
+    allowed = tuple(c for c in check_list if c.id not in blocked_ids)
+    blocked = tuple(c for c in check_list if c.id in blocked_ids)
+    return PrivacyGateOutcome(
+        allowed_checks=allowed,
+        blocked_checks=blocked,
+        report=report,
     )
