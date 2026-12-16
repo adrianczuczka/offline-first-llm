@@ -157,8 +157,8 @@ class OpenAICompatibleBackend:
 
 def _sample_text_for_regex(pattern: str) -> str:
     """Turn a simple assertion regex into a matching literal string for oracle mocks."""
-    if "|" in pattern and "[" not in pattern and "(" not in pattern:
-        pattern = pattern.split("|", 1)[0]
+    if re.search(r"(?<!\\)\|", pattern) and "[" not in pattern and "(" not in pattern:
+        pattern = re.split(r"(?<!\\)\|", pattern, maxsplit=1)[0]
     cleaned = pattern
     cleaned = re.sub(r"(?<!\\)\[([^\]]+)\]", lambda m: m.group(1)[0], cleaned)
     cleaned = re.sub(r"\(\?:([^)|]+)\|[^)]+\)", r"\1", cleaned)

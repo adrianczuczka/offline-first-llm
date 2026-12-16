@@ -102,9 +102,41 @@ PUBLIC_ENTITY_ALLOWLIST = frozenset(
 _SALUTATION_STOPWORDS = frozenset(
     {"team", "all", "everyone", "folks", "support", "customer", "user", "sir", "madam", "friends"}
 )
+_PUBLIC_PLACE_TOKENS = frozenset(
+    {
+        "airport",
+        "station",
+        "terminal",
+        "gare",
+        "pancras",
+        "london",
+        "paris",
+        "berlin",
+        "tokyo",
+        "madrid",
+        "rome",
+        "dublin",
+        "amsterdam",
+        "brussels",
+        "zurich",
+        "frankfurt",
+        "munich",
+        "manchester",
+        "edinburgh",
+        "gatwick",
+        "heathrow",
+        "stansted",
+        "luton",
+        "rail",
+        "railway",
+        "international",
+        "city",
+    }
+)
 
 _PERSON_CONTEXT_RE = re.compile(
-    r"\b(?:[Tt]o|[Ff]or|[Ff]rom|[Cc]lient|[Cc]ustomer|[Ee]mployee|[Pp]atient|[Rr]ecipient|"
+    r"\b(?:[Tt]o|[Ff]or|[Ff]rom|[Tt]ext|[Mm]essage|[Ee]mail|[Pp]ing|[Tt]ell|[Nn]otify|"
+    r"[Cc]lient|[Cc]ustomer|[Ee]mployee|[Pp]atient|[Rr]ecipient|"
     r"[Oo]wner|[Ll]ead|[Mm]anager|[Ee]ngineer|[Tt]raveler|[Tt]raveller|[Tt]enant|[Aa]pplicant|"
     r"[Vv]endor|[Ss]upplier|[Dd]irector|[Ff]ounder|[Aa]dvisor|[Cc]olleague|[Tt]reasurer|"
     r"[Pp]roducer|CFO|CTO|CEO|[Dd]r\.|[Mm]r\.|[Mm]s\.|[Mm]rs\.)\s+"
@@ -189,6 +221,8 @@ def extract_prompt_private_candidates(user_prompt: str) -> tuple[str, ...]:
     def _add_person(phrase: str) -> None:
         norm = _space_norm(phrase)
         if not norm or norm in PUBLIC_ENTITY_ALLOWLIST or norm in _SALUTATION_STOPWORDS:
+            return
+        if any(tok in _PUBLIC_PLACE_TOKENS for tok in norm.split()):
             return
         _add(phrase)
         parts = phrase.split()

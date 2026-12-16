@@ -25,6 +25,9 @@ from offline_first_llm.contracts import (
 from offline_first_llm.privacy import screen_pending_checks
 
 DEFAULT_DEV_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v0_dev.jsonl"
+DEFAULT_OOD_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_ood_dev.jsonl"
+)
 DEFAULT_TEST_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_test.jsonl"
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -58,12 +61,15 @@ def validate_sft_splits(
     val_path: str | Path,
     dev_path: str | Path = DEFAULT_DEV_PATH,
     test_path: str | Path = DEFAULT_TEST_PATH,
+    ood_dev_path: str | Path | None = DEFAULT_OOD_DEV_PATH,
     jaccard_threshold: float = 0.70,
 ) -> dict[str, Any]:
     """Validate SFT train/val splits for contract compliance, 0% PII leakage, and zero eval contamination."""
     train_rows = load_benchmark(train_path)
     val_rows = load_benchmark(val_path)
     eval_items = load_benchmark(dev_path) + load_benchmark(test_path)
+    if ood_dev_path is not None and Path(ood_dev_path).exists():
+        eval_items = eval_items + load_benchmark(ood_dev_path)
 
     eval_exact = {_norm_text(str(i["prompt"])) for i in eval_items}
     eval_ngrams = [(str(i["id"]), _word_ngrams(str(i["prompt"]), n=4)) for i in eval_items]
