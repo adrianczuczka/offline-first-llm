@@ -119,7 +119,7 @@ Evaluate the SFT checkpoint right inside Colab (~1 min on A100) before starting 
 !git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /content/llama.cpp
 !cmake -S /content/llama.cpp -B /content/llama.cpp/build -DLLAMA_CURL=OFF
 !cmake --build /content/llama.cpp/build -j --target llama-quantize
-!pip install -q -r /content/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt
+!pip install -q --no-deps -e /content/llama.cpp/gguf-py
 
 !LLAMA_CPP_DIR=/content/llama.cpp bash training/merge_and_export_gguf.sh \
   checkpoints/qwen3_4b_grpo_merged \
