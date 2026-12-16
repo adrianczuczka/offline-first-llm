@@ -51,21 +51,42 @@ def build_sft_config_dict(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _format_chat_non_thinking(tokenizer: Any, messages: list[dict[str, str]]) -> str:
+def _format_chat_non_thinking(
+    tokenizer: Any,
+    messages: list[dict[str, str]],
+    add_generation_prompt: bool = False,
+) -> str:
     """Apply Qwen3 chat template with thinking explicitly disabled."""
     try:
         return tokenizer.apply_chat_template(
             messages,
             tokenize=False,
-            add_generation_prompt=False,
+            add_generation_prompt=add_generation_prompt,
             enable_thinking=False,
         )
     except TypeError:
         return tokenizer.apply_chat_template(
             messages,
             tokenize=False,
-            add_generation_prompt=False,
+            add_generation_prompt=add_generation_prompt,
         )
+
+
+def split_chat_prompt_completion(
+    tokenizer: Any,
+    messages: list[dict[str, str]],
+) -> dict[str, str] | None:
+    """Split a chat turn into exact byte-identical (prompt, completion) strings for assistant-only loss."""
+    if len(messages) < 2 or messages[-1].get("role") != "assistant":
+        return None
+    full_text = _format_chat_non_thinking(tokenizer, messages, add_generation_prompt=False)
+    prompt_text = _format_chat_non_thinking(tokenizer, messages[:-1], add_generation_prompt=True)
+    if full_text.startswith(prompt_text) and len(full_text) > len(prompt_text):
+        return {
+            "prompt": prompt_text,
+            "completion": full_text[len(prompt_text) :],
+        }
+    return None
 
 
 def supports_native_bf16(torch_mod: Any) -> bool:
@@ -107,6 +128,7 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
     train_rows = load_benchmark(args.train)
     val_rows = load_benchmark(args.val)
     config = build_sft_config_dict(args)
+    config["completion_only_loss"] = bool(getattr(args, "completion_only_loss", True))
     config["train_examples"] = len(train_rows)
     config["val_examples"] = len(val_rows)
 
@@ -134,12 +156,41 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    train_ds = Dataset.from_list(
-        [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in train_rows]
+    use_completion_only = bool(getattr(args, "completion_only_loss", True))
+    sample_split = (
+        split_chat_prompt_completion(tokenizer, train_rows[0]["messages"])
+        if (use_completion_only and train_rows)
+        else None
     )
-    val_ds = Dataset.from_list(
-        [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in val_rows]
-    )
+    if sample_split is not None:
+        train_items = [
+            split_chat_prompt_completion(tokenizer, r["messages"]) for r in train_rows
+        ]
+        val_items = [
+            split_chat_prompt_completion(tokenizer, r["messages"]) for r in val_rows
+        ]
+        if all(x is not None for x in train_items) and all(x is not None for x in val_items):
+            train_ds = Dataset.from_list(train_items)  # type: ignore[arg-type]
+            val_ds = Dataset.from_list(val_items)  # type: ignore[arg-type]
+            dataset_mode = "prompt_completion"
+        else:
+            train_ds = Dataset.from_list(
+                [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in train_rows]
+            )
+            val_ds = Dataset.from_list(
+                [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in val_rows]
+            )
+            dataset_mode = "full_text"
+    else:
+        train_ds = Dataset.from_list(
+            [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in train_rows]
+        )
+        val_ds = Dataset.from_list(
+            [{"text": _format_chat_non_thinking(tokenizer, r["messages"])} for r in val_rows]
+        )
+        dataset_mode = "full_text"
+
+    config["dataset_mode"] = dataset_mode
 
     quant_config = None
     if args.qlora_4bit:
@@ -170,36 +221,37 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
         target_modules=list(DEFAULT_LORA_TARGETS),
     )
 
-    sft_kwargs = filter_dataclass_kwargs(
-        SFTConfig,
-        {
-            "output_dir": str(out_dir),
-            "num_train_epochs": args.epochs,
-            "per_device_train_batch_size": args.batch_size,
-            "per_device_eval_batch_size": args.batch_size,
-            "gradient_accumulation_steps": args.grad_accumulation,
-            "learning_rate": args.learning_rate,
-            "lr_scheduler_type": "cosine",
-            "warmup_steps": 20,
-            "weight_decay": 0.01,
-            "bf16": use_bf16,
-            "fp16": use_fp16,
-            "gradient_checkpointing": True,
-            "logging_steps": 20,
-            "eval_strategy": "steps",
-            "eval_steps": 100,
-            "save_strategy": "steps",
-            "save_steps": 200,
-            "save_total_limit": 2,
-            "load_best_model_at_end": True,
-            "metric_for_best_model": "eval_loss",
-            "max_length": args.max_seq_length,
-            "dataset_text_field": "text",
-            "seed": args.seed,
-            "report_to": "none",
-        },
-    )
-    sft_cfg = SFTConfig(**sft_kwargs)
+    sft_raw_kwargs: dict[str, Any] = {
+        "output_dir": str(out_dir),
+        "num_train_epochs": args.epochs,
+        "per_device_train_batch_size": args.batch_size,
+        "per_device_eval_batch_size": args.batch_size,
+        "gradient_accumulation_steps": args.grad_accumulation,
+        "learning_rate": args.learning_rate,
+        "lr_scheduler_type": "cosine",
+        "warmup_steps": 25,
+        "weight_decay": 0.01,
+        "bf16": use_bf16,
+        "fp16": use_fp16,
+        "gradient_checkpointing": True,
+        "logging_steps": 20,
+        "eval_strategy": "steps",
+        "eval_steps": 100,
+        "save_strategy": "steps",
+        "save_steps": 200,
+        "save_total_limit": 2,
+        "load_best_model_at_end": True,
+        "metric_for_best_model": "eval_loss",
+        "max_length": args.max_seq_length,
+        "seed": args.seed,
+        "report_to": "none",
+    }
+    if dataset_mode == "prompt_completion":
+        sft_raw_kwargs["completion_only_loss"] = True
+    else:
+        sft_raw_kwargs["dataset_text_field"] = "text"
+
+    sft_cfg = SFTConfig(**filter_dataclass_kwargs(SFTConfig, sft_raw_kwargs))
 
     trainer = SFTTrainer(
         model=model,
@@ -218,6 +270,7 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": "trained",
         "adapter_dir": str(adapter_dir),
+        "dataset_mode": dataset_mode,
         "config": config,
     }
 
@@ -268,6 +321,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument(
+        "--completion-only-loss",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Mask system/user prompt tokens so SFT loss trains only on assistant JSON completions (default: True).",
+    )
     parser.add_argument(
         "--qlora-4bit",
         action="store_true",
