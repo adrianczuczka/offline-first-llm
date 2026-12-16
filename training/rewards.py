@@ -6,6 +6,7 @@ negation-aware assertions, BM25 corpus retriever, and strictly proper Brier cali
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -219,9 +220,10 @@ def make_trl_grpo_reward_func(
     retriever = BM25CorpusRetriever.from_jsonl(corpus_path)
 
     def reward_func(completions: Sequence[Any], **kwargs: Any) -> list[float]:
-        metas: Sequence[Mapping[str, Any]] = kwargs["meta"]
+        raw_metas: Sequence[Any] = kwargs.get("meta_json", kwargs["meta"])
         rewards: list[float] = []
-        for completion, meta in zip(completions, metas):
+        for completion, raw_meta in zip(completions, raw_metas):
+            meta: Mapping[str, Any] = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
             if isinstance(completion, list) and completion and isinstance(completion[0], Mapping):
                 text = str(completion[0].get("content", ""))
             else:

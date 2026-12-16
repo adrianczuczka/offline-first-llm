@@ -188,7 +188,7 @@ class TestPhase3Rewards(unittest.TestCase):
         )
         scores = reward_fn(
             [valid, [{"role": "assistant", "content": "broken"}]],
-            meta=[meta, meta],
+            meta=[json.dumps(meta), meta],
         )
         self.assertEqual(len(scores), 2)
         self.assertGreater(scores[0], 1.0)

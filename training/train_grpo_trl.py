@@ -107,7 +107,7 @@ def run_grpo(args: argparse.Namespace) -> dict[str, Any]:
         [
             {
                 "prompt": _render_prompt(r["prompt"]),
-                "meta": r["meta"],
+                "meta": json.dumps(r["meta"], ensure_ascii=False),
             }
             for r in prompt_rows
         ]
