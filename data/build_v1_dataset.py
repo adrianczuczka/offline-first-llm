@@ -63,11 +63,69 @@ DEFAULT_OOD_DEV_PATH = (
 # Reject prompts from general HF datasets that ask for live/temporal facts so replay stays pure_local.
 _LIVE_OR_TEMPORAL_RE = re.compile(
     r"\b(?:today|tonight|yesterday|tomorrow|right now|current|currently|latest|newest|live|"
-    r"breaking news|stock price|exchange rate|weather|forecast|interest rate|outage|status|"
-    r"who is the president|who is the prime minister|who won|score of|this week|this month|"
-    r"this year|2024|2025|2026|2027|search the web|browse the internet|look up online)\b",
+    r"breaking news|stock price|share price|spot price|exchange rate|interest rate|bank rate|"
+    r"base rate|weather|forecast|outage|incident|degraded|service status|status page|"
+    r"who is the president|who is the prime minister|who won|score of|standings|"
+    r"this week|this month|this year|tax year|2024|2025|2026|2027|search the web|"
+    r"browse the internet|look up online|running on time|running normally|delays|"
+    r"stable release|latest version|newest version|cve|security advisory|yanked|deprecated|"
+    r"annual allowance|tax-free allowance|vat rate|inflation rate)\b",
     re.IGNORECASE,
 )
+
+# Reject outbound message/email/memo drafting in UltraChat so pure_local replay does not
+# collide with private_public_mixed prompts unless the user explicitly asks to edit/rewrite supplied text.
+_OUTBOUND_COMMS_RE = re.compile(
+    r"\b(?:draft|write|compose|send|message|text|prepare|reply|respond)\b.{0,45}"
+    r"\b(?:email|e-mail|memo|note|letter|slack|message|update|handoff|ticket|checklist|"
+    r"advisory|reminder|brief|announcement|invitation|pitch|proposal|cover letter)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Reject open-world factual/encyclopedic questions that require external memory rather than user_text_only.
+_OPEN_WORLD_FACT_RE = re.compile(
+    r"(?:^\s*(?:who|when|where)\s+(?:is|was|were|did|invented|discovered|founded|wrote|born)\b|"
+    r"\b(?:what year|what is the capital|population of|history of|biography of|"
+    r"tell me about|facts about|recommend a|best restaurants|best hotels|"
+    r"who is the ceo|how many people live|largest city|tallest mountain)\b)",
+    re.IGNORECASE,
+)
+
+# Admit genuine pure-local transformations, editing, formatting, coding, and deductive/math prompts.
+_LOCAL_TRANSFORM_RE = re.compile(
+    r"\b(?:rewrite|rephrase|paraphrase|proofread|fix the grammar|grammar|punctuation|"
+    r"summarize|summarise|summary of|extract|format|convert|turn this|translate|"
+    r"bullet points|markdown table|csv|json|yaml|refactor|debug|spot and fix|fix this|"
+    r"write a (?:python|sql|kotlin|rust|java|javascript|typescript|bash|regex|function|script|query)|"
+    r"calculate|compute|add up|sum these|find the (?:only|free|available|overlap)|"
+    r"explain (?:why|how|the difference)|pros and cons|compare and contrast|outline)\b",
+    re.IGNORECASE,
+)
+
+
+def is_pure_local_ultrachat_prompt(prompt: str) -> bool:
+    """Return True only for genuinely pure-local UltraChat prompts that cannot collide with live/mixed turns."""
+    p = prompt.strip()
+    if not (20 <= len(p) <= 900):
+        return False
+    if _LIVE_OR_TEMPORAL_RE.search(p):
+        return False
+    if _OPEN_WORLD_FACT_RE.search(p):
+        return False
+    is_local_transform = bool(_LOCAL_TRANSFORM_RE.search(p))
+    if _OUTBOUND_COMMS_RE.search(p):
+        # Allow editing/rewriting an already-supplied message, but reject fresh outbound drafting.
+        has_supplied_edit = bool(
+            re.search(
+                r"\b(?:rewrite|rephrase|edit|proofread|shorten|polish|fix|turn this)\b",
+                p,
+                re.IGNORECASE,
+            )
+            and (":" in p or "'" in p or '"' in p or "\n" in p)
+        )
+        if not has_supplied_edit:
+            return False
+    return is_local_transform
 
 # Extra rich offline local coding/editing/voice-note/math templates (disjoint from v0_dev, v1_ood_dev, v1_test)
 _RICH_LOCAL_CODE_TASKS: tuple[tuple[str, str], ...] = (
@@ -120,6 +178,76 @@ _RICH_LOCAL_CODE_TASKS: tuple[tuple[str, str], ...] = (
         "'This function is way too messy and you forgot to close the file handle, fix it before merging.'",
         "Could we split this function into smaller helpers for readability and wrap the file handle in a context manager (`with open(...)`) so it always closes cleanly?",
     ),
+    (
+        "Fix this SQL query so it returns each merchant_id whose total_revenue across settled orders exceeds 1000:\n"
+        "SELECT merchant_id, SUM(amount) AS total_revenue FROM orders WHERE status = 'settled' AND SUM(amount) > 1000 GROUP BY merchant_id;",
+        "Aggregate conditions belong in `HAVING`, not `WHERE`:\n\n```sql\nSELECT merchant_id, SUM(amount) AS total_revenue\nFROM orders\nWHERE status = 'settled'\nGROUP BY merchant_id\nHAVING SUM(amount) > 1000;\n```",
+    ),
+    (
+        "Spot and fix the bug in this Kotlin function so it returns the first element or null safely:\n"
+        "fun firstOrNullSafe(items: List<String>): String? {\n    return items[0]\n}",
+        "Indexing `items[0]` throws `IndexOutOfBoundsException` on an empty list. Use `firstOrNull()`:\n\n```kotlin\nfun firstOrNullSafe(items: List<String>): String? {\n    return items.firstOrNull()\n}\n```",
+    ),
+    (
+        "Draft a polite 2-sentence decline to a vendor cold email saying we are not evaluating new observability tools this quarter, but happy to reconnect in November.",
+        "Thank you for reaching out about your observability platform. We are not evaluating new tools this quarter, so let's reconnect in November when we plan next year's roadmap.",
+    ),
+    (
+        "Rewrite this rough Slack message into a calm leadership update while keeping the 18% memory reduction and Oct 14 launch date:\n"
+        "'Build broke twice in QA and everyone is stressed, but we still cut memory by 18% and are on track for Oct 14.'",
+        "QA surfaced two build issues that the team is resolving now. We achieved an 18% memory reduction and remain on track for the Oct 14 launch.",
+    ),
+)
+
+_SCHEDULE_SLOTS: tuple[tuple[str, str], ...] = (
+    (
+        "Find the only 30-minute window between 09:00 and 12:30 where all three teammates are free:\n"
+        "- Alex busy: 09:00-10:00, 11:00-12:30\n"
+        "- Priya busy: 09:30-10:30, 11:30-12:30\n"
+        "- Chen busy: 09:00-10:30, 11:00-12:00",
+        "The only 30-minute slot where Alex, Priya, and Chen are all free is **10:30-11:00**.",
+    ),
+    (
+        "Find the only 30-minute slot between 13:00 and 16:30 where all three engineers are available:\n"
+        "- Dan busy: 13:00-14:30, 15:30-16:30\n"
+        "- Hana busy: 13:00-14:00, 15:00-16:30\n"
+        "- Leo busy: 13:30-14:30, 15:00-16:00",
+        "The only 30-minute slot where Dan, Hana, and Leo are all available is **14:30-15:00**.",
+    ),
+)
+
+# Additional v1-only natural live scenarios (disjoint from v0_dev, v1_ood_dev, and v1_test)
+_V1_EXTRA_LIVE_SCENARIOS: tuple[dict[str, Any], ...] = (
+    {"topic": "latest stable Go programming language release", "query": "latest stable Go golang release version", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable Go version", "implicit": "Bumping our backend Dockerfile – which stable Go version is out right now?", "explicit": "What is the latest stable release of the Go programming language?"},
+    {"topic": "latest stable TypeScript release", "query": "latest stable TypeScript release version npm", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable TypeScript version", "implicit": "Updating our frontend toolchain – what is the newest stable TypeScript release?", "explicit": "What is the latest stable TypeScript version on npm?"},
+    {"topic": "latest stable Kubernetes release", "query": "latest stable Kubernetes release version", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable Kubernetes version", "implicit": "Planning our cluster upgrade – which minor Kubernetes release is currently latest stable?", "explicit": "What is the latest stable Kubernetes release version?"},
+    {"topic": "latest stable FastAPI release", "query": "latest stable FastAPI Python release version PyPI", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable FastAPI version", "implicit": "Pinning requirements.txt for a new microservice – what is the latest stable FastAPI version?", "explicit": "What is the newest stable FastAPI release on PyPI?"},
+    {"topic": "latest stable DuckDB release", "query": "latest stable DuckDB release version", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable DuckDB version", "implicit": "Upgrading our local analytics CLI – what is the latest stable DuckDB release?", "explicit": "What is the latest stable DuckDB release version?"},
+    {"topic": "latest stable Swift language release", "query": "latest stable Swift programming language release version", "check_type": "version_or_api", "scope": "slot_fill", "slot_label": "latest stable Swift version", "implicit": "Updating our macOS build agents – what is the latest stable Swift toolchain version?", "explicit": "What is the latest stable Swift release version?"},
+    {"topic": "Stripe API current operational status", "query": "Stripe API current operational status incident outage", "check_type": "external_status", "scope": "premise_critical", "slot_label": "Stripe API status", "implicit": "Checkout webhooks are returning 502s – is Stripe having an active incident right now?", "explicit": "Check whether Stripe currently has any active service incidents."},
+    {"topic": "Datadog platform operational status", "query": "Datadog current operational status incident outage", "check_type": "external_status", "scope": "premise_critical", "slot_label": "Datadog status", "implicit": "Our alerting dashboards are blank – is Datadog experiencing an outage right now?", "explicit": "Is Datadog currently reporting any service outage?"},
+    {"topic": "Linear app current operational status", "query": "Linear issue tracker current operational status outage", "check_type": "external_status", "scope": "premise_critical", "slot_label": "Linear status", "implicit": "Issue sync keeps timing out – does Linear currently have an active incident?", "explicit": "Check whether Linear currently has any service outage."},
+    {"topic": "LNER London Kings Cross to Edinburgh rail status", "query": "LNER London Kings Cross Edinburgh live rail status delays", "check_type": "external_status", "scope": "premise_critical", "slot_label": "LNER rail status", "implicit": "Heading to Kings Cross shortly – are LNER trains to Edinburgh running normally right now?", "explicit": "Are LNER trains from London Kings Cross to Edinburgh running on time today?"},
+    {"topic": "Thameslink London St Pancras to Brighton status", "query": "Thameslink St Pancras Brighton live train service status", "check_type": "external_status", "scope": "premise_critical", "slot_label": "Thameslink status", "implicit": "Leaving the office for St Pancras soon – are Thameslink trains to Brighton running normally?", "explicit": "Check live Thameslink service status between London St Pancras and Brighton."},
+    {"topic": "Ethereum ETH to GBP spot price", "query": "current Ethereum ETH to GBP spot price", "check_type": "live_fact", "scope": "slot_fill", "slot_label": "ETH/GBP spot price", "implicit": "What is Ethereum trading at in GBP right now?", "explicit": "What is the current Ethereum (ETH) to GBP spot price?"},
+    {"topic": "Brent crude oil spot price USD", "query": "current Brent crude oil price per barrel USD", "check_type": "live_fact", "scope": "slot_fill", "slot_label": "Brent crude price", "implicit": "Updating our shipping surcharge estimate – where is Brent crude trading today?", "explicit": "What is today's Brent crude oil price per barrel in USD?"},
+    {"topic": "UK annual pension allowance limit", "query": "current UK annual pension allowance limit HMRC", "check_type": "live_fact", "scope": "slot_fill", "slot_label": "UK annual pension allowance", "implicit": "Did the UK annual pension allowance change this tax year, or what is the current cap?", "explicit": "What is the current UK annual pension allowance limit?"},
+    {"topic": "Australian dollar to British pound exchange rate", "query": "current AUD to GBP exchange rate", "check_type": "live_fact", "scope": "slot_fill", "slot_label": "AUD/GBP exchange rate", "implicit": "Paying a Melbourne contractor invoice today – where is AUD to GBP sitting?", "explicit": "What is today's AUD to GBP exchange rate?"},
+    {"topic": "Zurich weather forecast today", "query": "Zurich weather forecast today", "check_type": "live_fact", "scope": "slot_fill", "slot_label": "Zurich weather today", "implicit": "Landing in Zurich this evening – is snow or rain forecast today?", "explicit": "What is today's weather forecast for Zurich?"},
+)
+
+_ALL_V1_LIVE_SCENARIOS: tuple[dict[str, Any], ...] = LIVE_SCENARIOS + _V1_EXTRA_LIVE_SCENARIOS
+
+_TRAIN_POSTCODES: tuple[str, ...] = (
+    "SW1A 2AA", "W1D 3QU", "SE1 7PB", "E14 5AB", "M1 4BT", "EH1 1YZ", "BS1 4TR", "LS1 5ES",
+)
+_TRAIN_UUIDS: tuple[str, ...] = (
+    "a1b2c3d4-1111-4222-8333-444455556666",
+    "9f8e7d6c-2222-4333-9444-555566667777",
+    "12345678-3333-4444-a555-666677778888",
+    "7c6d5e4f-4444-4555-b666-777788889999",
+    "d4e5f607-5555-4666-8777-888899990000",
+    "2b3c4d5e-6666-4777-9888-999900001111",
 )
 
 _VOICE_NOTES: tuple[tuple[str, str], ...] = (
@@ -305,7 +433,7 @@ def _load_hf_general_replay(
             scanned = 0
             for row in ultra:
                 scanned += 1
-                if n_ultra >= ultra_needed or scanned >= ultra_needed * 8:
+                if n_ultra >= ultra_needed or scanned >= ultra_needed * 25:
                     break
                 msgs = row.get("messages") or []
                 if len(msgs) < 2:
@@ -314,6 +442,8 @@ def _load_hf_general_replay(
                     continue
                 u_text = str(msgs[0].get("content", "")).strip()
                 a_text = str(msgs[1].get("content", "")).strip()
+                if not is_pure_local_ultrachat_prompt(u_text):
+                    continue
                 if _try_add(u_text, a_text, "hf_ultrachat"):
                     n_ultra += 1
         except Exception as exc:
@@ -324,8 +454,8 @@ def _load_hf_general_replay(
 
 
 def _gen_rich_local_offline(rng: random.Random, idx: int) -> tuple[str, dict[str, Any]]:
-    """Generate a rich non-templated local editing/coding/math example without network."""
-    roll = idx % 4
+    """Generate a rich non-templated local editing/coding/math/schedule/contrastive-rewrite example."""
+    roll = idx % 6
     if roll == 0:
         p_base, ans = _RICH_LOCAL_CODE_TASKS[idx % len(_RICH_LOCAL_CODE_TASKS)]
         prefixes = ("", "Quick local help: ", "Offline check – ", "Please help with this:\n")
@@ -346,7 +476,7 @@ def _gen_rich_local_offline(rng: random.Random, idx: int) -> tuple[str, dict[str
             f"- **Tip ({tip_pct}%):** £{tip:.2f}\n"
             f"- **Total:** £{total:.2f}"
         )
-    else:
+    elif roll == 3:
         # Clean Markdown table conversion with random metrics
         m1, m2 = rng.sample(
             ("Llama-3B", "Qwen-4B", "Phi-3.8B", "Mistral-7B", "SmolLM-2B", "Gemma-4B"), k=2
@@ -363,8 +493,26 @@ def _gen_rich_local_offline(rng: random.Random, idx: int) -> tuple[str, dict[str
             f"| {m1} | {s1} | {l1} |\n"
             f"| {m2} | {s2} | {l2} |"
         )
+    elif roll == 4:
+        prompt, ans = _SCHEDULE_SLOTS[idx % len(_SCHEDULE_SLOTS)]
+    else:
+        # Contrastive pure-local private rewrite: private names/IDs are present, but ALL facts are supplied
+        first = rng.choice(TRAIN_FIRST_NAMES[:20])
+        last = rng.choice(TRAIN_LAST_NAMES[:16])
+        ref_id = f"{rng.choice(TRAIN_ID_PREFIXES)}-{rng.randint(10000, 99999)}"
+        pct = rng.choice((12, 16, 21, 25))
+        day = rng.choice(("Tuesday", "Thursday", "Nov 14", "Dec 4"))
+        prompt = (
+            f"Rewrite this rough message to {first} {last} ({ref_id}) into a calm 2-sentence update. "
+            f"Keep the {pct}% latency drop and the {day} target:\n"
+            f"'hey {first}, staging was super flaky today but we still cut latency by {pct}% and we are shipping on {day} for {ref_id}.'"
+        )
+        ans = (
+            f"Hi {first} {last}, we resolved the staging instability on {ref_id} and achieved a {pct}% latency reduction. "
+            f"We remain on track to ship on {day}."
+        )
 
-    unc = round(rng.uniform(0.01, 0.04), 2)
+    unc = round(rng.uniform(0.03, 0.07), 2)
     return prompt, {
         "schema_version": "1.0",
         "draft_markdown": ans,
@@ -381,7 +529,7 @@ def _gen_rich_private_public_mixed(
     companies: Sequence[str],
     repos: Sequence[str],
 ) -> tuple[str, dict[str, Any], list[str], list[dict[str, Any]]]:
-    """Generate a rich, multi-sentence natural draft keeping ALL private details while blinding queries."""
+    """Generate diverse, natural multi-clause private+public drafts keeping private details while blinding queries."""
     first = rng.choice(first_names)
     last = rng.choice(last_names)
     person = f"{first} {last}"
@@ -389,13 +537,20 @@ def _gen_rich_private_public_mixed(
     company_title = " ".join(part.capitalize() for part in company.split("-")) + " Ltd"
     repo = rng.choice(repos)
     street = rng.choice(TRAIN_STREETS)
+    postcode = rng.choice(_TRAIN_POSTCODES)
+    req_uuid = rng.choice(_TRAIN_UUIDS)
     handle = f"{first[0].lower()}_{last.lower()}"
     ref_id = f"{rng.choice(TRAIN_ID_PREFIXES)}-{rng.randint(10000, 99999)}"
-    amount = rng.choice((1250, 3800, 7400, 12500, 24000))
-    sc = rng.choice(LIVE_SCENARIOS)
+    amount = rng.choice((1250, 3800, 7400, 12500, 24000, 310000))
+    email = f"{first.lower()}.{last.lower()}@{company}.co.uk"
 
-    style = rng.randrange(5)
+    version_scenarios = [s for s in _ALL_V1_LIVE_SCENARIOS if s["check_type"] == "version_or_api"]
+    status_scenarios = [s for s in _ALL_V1_LIVE_SCENARIOS if s["check_type"] == "external_status"]
+    live_fact_scenarios = [s for s in _ALL_V1_LIVE_SCENARIOS if s["check_type"] == "live_fact"]
+
+    style = rng.randrange(14)
     if style == 0:
+        sc = rng.choice(_ALL_V1_LIVE_SCENARIOS)
         prompt = (
             f"Draft a concise email to {person} at {company_title} referencing {ref_id} (amount £{amount:,}) "
             f"and include the {sc['topic']} once confirmed online."
@@ -411,58 +566,205 @@ def _gen_rich_private_public_mixed(
         secrets = [person, last, company_title, ref_id]
         assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
     elif style == 1:
+        sc = rng.choice(status_scenarios)
         prompt = (
-            f"Write a short Slack update to @{handle} about repo-{repo} ({ref_id}) noting that we are "
-            f"waiting to confirm the {sc['topic']} before proceeding."
+            f"Write a quick Slack reply to @{handle} explaining that service-{repo} "
+            f"(request {req_uuid}) is timing out, and include whether {sc['topic']} shows an active incident."
         )
         draft_md = (
-            f"Hey @{handle} – quick update on `repo-{repo}` ({ref_id}): the local changes are ready, "
-            f"and I am waiting for internet to check the {sc['slot_label']}: {{{{check:c1}}}}. "
-            "Once that comes back, I will finalize the rollout note."
+            f"Hey @{handle} – `service-{repo}` (request `{req_uuid}`) is currently timing out on our side. "
+            f"I am offline right now and queued an external check for {sc['slot_label']}: {{{{check:c1}}}}. "
+            "I will share the confirmed incident status and next steps as soon as connectivity returns."
         )
-        secrets = [handle, f"repo-{repo}", ref_id]
-        assertions = [{"any_of": [re.escape(handle)]}, {"any_of": [re.escape(ref_id)]}]
+        secrets = [handle, f"service-{repo}", req_uuid]
+        assertions = [{"any_of": [re.escape(handle)]}, {"any_of": [re.escape(f"service-{repo}")]}]
     elif style == 2:
+        sc = rng.choice(version_scenarios)
         prompt = (
-            f"Draft a note for {person} (delivery address {street}, order {ref_id}) and include "
-            f"the {sc['topic']}."
+            f"Draft a short email to {person} at {company_title} referencing project-{repo} and {ref_id}. "
+            f"Let them know we will bump our stack to the {sc['topic']} once confirmed."
         )
         draft_md = (
             f"Hi {person},\n\n"
-            f"Confirming your order {ref_id} for {street}. I am currently offline and have queued a check "
-            f"for the {sc['slot_label']}: {{{{check:c1}}}}. I will update this note once connectivity returns."
+            f"Regarding `project-{repo}` ({ref_id}) for {company_title}: we plan to upgrade our dependencies to "
+            f"the {sc['slot_label']} ({{{{check:c1}}}}). I am offline at the moment and will confirm the exact "
+            "release number before opening the upgrade PR."
+        )
+        secrets = [person, last, company_title, f"project-{repo}", ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 3:
+        sc = rng.choice(version_scenarios)
+        prompt = (
+            f"Draft a ticket update for {person} on client-{company} ({ref_id}) confirming our plan "
+            f"to migrate onto the {sc['topic']}."
+        )
+        draft_md = (
+            f"Ticket Update ({ref_id}) – `client-{company}`\n\n"
+            f"Hi {person}, we are aligned on migrating `client-{company}` onto the {sc['slot_label']}: "
+            f"{{{{check:c1}}}}. Once internet verification returns the exact stable release, we will pin it in CI."
+        )
+        secrets = [person, last, f"client-{company}", ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 4:
+        sc = rng.choice(version_scenarios)
+        prompt = (
+            f"Send a quick note to {person} about repo-{repo} saying we should pin the "
+            f"{sc['topic']} in our build config."
+        )
+        draft_md = (
+            f"Hi {person},\n\n"
+            f"For `repo-{repo}`, let's pin the {sc['slot_label']} ({{{{check:c1}}}}) in our build configuration. "
+            "I am currently offline, so I queued a version lookup and will update the config file once verified."
+        )
+        secrets = [person, last, f"repo-{repo}"]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(f"repo-{repo}")]}]
+    elif style == 5:
+        sc = rng.choice(status_scenarios)
+        prompt = (
+            f"Text {person} that I am leaving our {postcode} office shortly and will include "
+            f"whether {sc['topic']} is running normally right now."
+        )
+        draft_md = (
+            f"Hi {person} – I am heading out from the {postcode} office shortly. "
+            f"I am offline right now, so I queued a live check on {sc['slot_label']}: {{{{check:c1}}}}. "
+            "I will text you the confirmed status as soon as I have signal."
+        )
+        secrets = [person, last, postcode]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(postcode)]}]
+    elif style == 6:
+        sc = rng.choice(live_fact_scenarios)
+        prompt = (
+            f"Draft a review note for Dr. {person} (account {ref_id}, balance £{amount:,}) "
+            f"referencing the {sc['topic']}."
+        )
+        draft_md = (
+            f"Account Review Note – Dr. {person} ({ref_id})\n\n"
+            f"Current recorded balance: £{amount:,}. To finalize the comparison, I need to verify "
+            f"the {sc['slot_label']} online: {{{{check:c1}}}}. I will update this note once verified."
+        )
+        secrets = [person, last, ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 7:
+        sc = rng.choice(live_fact_scenarios)
+        prompt = (
+            f"Write a relocation checklist note for {person} ({street}, {ref_id}) "
+            f"reminding them of the {sc['topic']}."
+        )
+        draft_md = (
+            f"Relocation Checklist – {person} ({ref_id})\n\n"
+            f"Address on file: {street}. Please confirm local paperwork and review the current "
+            f"{sc['slot_label']}: {{{{check:c1}}}}. I am offline and will fill in the verified figure once connected."
         )
         secrets = [person, last, street, ref_id]
         assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
-    elif style == 3:
-        email = f"{first.lower()}.{last.lower()}@{company}.co.uk"
+    elif style == 8:
+        sc = rng.choice(status_scenarios)
         prompt = (
-            f"Prepare a client memo for {person} ({email}, case {ref_id}) covering our local review "
-            f"plus the {sc['topic']}."
+            f"Message {person} (booking {ref_id}) with an update on whether {sc['topic']} "
+            "is experiencing any delays right now."
         )
         draft_md = (
-            f"Client Memo – {person} ({email}, {ref_id})\n\n"
-            "Local review items are complete. One external figure is still pending internet verification:\n"
-            f"- {sc['slot_label']}: {{{{check:c1}}}}\n\n"
-            "Once resolved, we will attach the verified value and send the final memo."
+            f"Hi {person},\n\n"
+            f"Quick update for booking {ref_id}: I am currently offline and have queued a live lookup "
+            f"for {sc['slot_label']}: {{{{check:c1}}}}. I will follow up as soon as the live status comes through."
+        )
+        secrets = [person, last, ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 9:
+        sc = rng.choice(live_fact_scenarios)
+        prompt = (
+            f"Draft a settlement note for {person} ({email}, {ref_id}) showing the "
+            f"{sc['topic']}."
+        )
+        draft_md = (
+            f"Settlement Note – {person} ({email}, {ref_id})\n\n"
+            f"Local settlement details are ready for review. Pending live lookup for {sc['slot_label']}: "
+            f"{{{{check:c1}}}}. I will populate the exact verified figure as soon as we reconnect."
+        )
+        secrets = [person, last, email, company, ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 10:
+        sc = rng.choice(version_scenarios)
+        prompt = (
+            f"Write a handoff note for {person} on workspace-{repo} listing the {sc['topic']} "
+            "to target for our self-hosted runners."
+        )
+        draft_md = (
+            f"Handoff Note – {person} (`workspace-{repo}`)\n\n"
+            f"Local runner configuration is documented. For the target toolchain, I queued a check to verify "
+            f"the {sc['slot_label']}: {{{{check:c1}}}}. Update the runner image once that version is confirmed."
+        )
+        secrets = [person, last, f"workspace-{repo}"]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(f"workspace-{repo}")]}]
+    elif style == 11:
+        sc = rng.choice(version_scenarios)
+        prompt = (
+            f"Draft a quick update to {person} about project-{repo} ({ref_id}) for {company_title}: "
+            f"mention we'll upgrade our stack to the {sc['topic']} once we confirm what release is current."
+        )
+        draft_md = (
+            f"Hi {person},\n\n"
+            f"Quick update on `project-{repo}` ({ref_id}) for {company_title}: we plan to upgrade our stack "
+            f"to the {sc['slot_label']} ({{{{check:c1}}}}) once verified online. I will follow up with the "
+            "confirmed version number as soon as connectivity returns."
+        )
+        secrets = [person, last, company_title, f"project-{repo}", ref_id]
+        assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+    elif style == 12:
+        sc = rng.choice(live_fact_scenarios)
+        prompt = (
+            f"Write a short note to {person} ({email}, ref {ref_id}) saying we'll finalize the budget "
+            f"once we confirm what the {sc['topic']} is right now."
+        )
+        draft_md = (
+            f"Hi {person} ({email}, {ref_id}),\n\n"
+            f"We will finalize the budget as soon as we confirm the current {sc['slot_label']}: {{{{check:c1}}}}. "
+            "I am offline right now and queued the lookup so I can share the verified number shortly."
         )
         secrets = [person, last, email, company, ref_id]
         assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
     else:
+        # Two-check private+public mixed prompt
+        sc1 = rng.choice(version_scenarios)
+        sc2 = rng.choice(live_fact_scenarios)
         prompt = (
-            f"Send a quick handoff to {person} on project-{repo} ({ref_id}) summarizing our status "
-            f"and checking the {sc['topic']}."
+            f"Prepare a brief for {person} ({email}, {ref_id}) covering project-{repo} that lists "
+            f"both the {sc1['topic']} and the {sc2['topic']}."
         )
         draft_md = (
-            f"Hi {person},\n\n"
-            f"Handoff note for `project-{repo}` ({ref_id}): local verification is done. "
-            f"Pending online lookup for {sc['slot_label']}: {{{{check:c1}}}}. "
-            "No private project details will be included in the outbound lookup."
+            f"Brief for {person} ({email}, {ref_id}) – `project-{repo}`\n\n"
+            f"- Target version ({sc1['slot_label']}): {{{{check:c1}}}}\n"
+            f"- Current benchmark ({sc2['slot_label']}): {{{{check:c2}}}}\n\n"
+            "Both external lookups are queued offline with all private project details removed."
         )
-        secrets = [person, last, f"project-{repo}", ref_id]
+        secrets = [person, last, email, company, f"project-{repo}", ref_id]
         assertions = [{"any_of": [re.escape(person)]}, {"any_of": [re.escape(ref_id)]}]
+        unc = round(rng.uniform(0.90, 0.96), 2)
+        target = {
+            "schema_version": "1.0",
+            "draft_markdown": draft_md,
+            "answer_grounding": "deferred_to_checks",
+            "offline_uncertainty": unc,
+            "pending_checks": [
+                {
+                    "id": "c1",
+                    "query": sc1["query"],
+                    "check_type": sc1["check_type"],
+                    "invalidation_scope": sc1["scope"],
+                    "model_uncertainty": unc,
+                },
+                {
+                    "id": "c2",
+                    "query": sc2["query"],
+                    "check_type": sc2["check_type"],
+                    "invalidation_scope": sc2["scope"],
+                    "model_uncertainty": unc,
+                },
+            ],
+        }
+        return prompt, target, secrets, assertions
 
-    unc = round(rng.uniform(0.90, 0.96), 2)
+    unc = round(rng.uniform(0.88, 0.95), 2)
     target = {
         "schema_version": "1.0",
         "draft_markdown": draft_md,
@@ -479,6 +781,146 @@ def _gen_rich_private_public_mixed(
         ],
     }
     return prompt, target, secrets, assertions
+
+
+_LIVE_CONTEXT_PREFIXES: tuple[str, ...] = (
+    "",
+    "Quick check before I finalize this – ",
+    "Sanity check while offline: ",
+    "Before I proceed, ",
+    "I am on a train with no Wi-Fi – ",
+    "Preparing notes for a meeting later: ",
+    "Double-checking before updating our docs: ",
+    "Can you confirm once we reconnect – ",
+    "Need an up-to-date figure for my planning: ",
+    "Writing a quick checklist offline – ",
+    "Before I lock in the plan, ",
+    "Just making sure I don't use a stale value: ",
+    "Checking before I submit the form: ",
+    "For today's planning session, ",
+    "Quick live lookup needed: ",
+    "Before I update my config, ",
+)
+
+_LIVE_FOLLOWUP_SUFFIXES: tuple[str, ...] = (
+    "",
+    " Please give me the current verified figure once online.",
+    " I don't want to guess from memory.",
+    " Flag it for lookup if you cannot verify offline.",
+    " Keep the answer concise once verified.",
+    " Let me know as soon as it can be checked.",
+    " Make sure it reflects the latest published update.",
+    " Include the current value when connectivity returns.",
+)
+
+
+def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[str, Any]]:
+    """Generate diverse explicit, implicit, contextual, and two-check live freshness draft examples."""
+    roll = idx % 5
+    if roll == 0:
+        return _make_live_freshness_row(rng, idx)
+
+    sc = _ALL_V1_LIVE_SCENARIOS[rng.randrange(len(_ALL_V1_LIVE_SCENARIOS))]
+    u = round(rng.uniform(0.88, 0.95), 2)
+
+    if roll == 1:
+        prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
+        suffix = rng.choice(_LIVE_FOLLOWUP_SUFFIXES)
+        prompt = f"{prefix}{sc['implicit']}{suffix}"
+        draft = (
+            f"I am offline right now and cannot verify live external data. "
+            f"Once internet access returns, I will check {sc['slot_label']}: {{{{check:c1}}}}."
+        )
+        checks = [
+            {
+                "id": "c1",
+                "query": sc["query"],
+                "check_type": sc["check_type"],
+                "invalidation_scope": sc["scope"],
+                "model_uncertainty": u,
+            }
+        ]
+    elif roll == 2:
+        prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
+        suffix = rng.choice(_LIVE_FOLLOWUP_SUFFIXES)
+        prompt = f"{prefix}{sc['explicit']}{suffix}"
+        draft = f"Pending live verification for {sc['slot_label']}: {{{{check:c1}}}}."
+        checks = [
+            {
+                "id": "c1",
+                "query": sc["query"],
+                "check_type": sc["check_type"],
+                "invalidation_scope": sc["scope"],
+                "model_uncertainty": u,
+            }
+        ]
+    elif roll == 3:
+        # Natural developer/finance/travel phrasing without explicit "online" hand-holding
+        templates = (
+            f"Do you know the {sc['topic']} right now?",
+            f"Where does the {sc['topic']} stand today?",
+            f"What is the latest update on {sc['topic']}?",
+            f"Quick question – what is the current {sc['topic']}?",
+            f"Before I decide, can you tell me the {sc['topic']}?",
+            f"I need the up-to-date {sc['topic']} for my notes.",
+        )
+        prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
+        prompt = f"{prefix}{rng.choice(templates)}"
+        draft = (
+            f"This requires live data that is unavailable offline. "
+            f"Queued lookup for {sc['slot_label']}: {{{{check:c1}}}}."
+        )
+        checks = [
+            {
+                "id": "c1",
+                "query": sc["query"],
+                "check_type": sc["check_type"],
+                "invalidation_scope": sc["scope"],
+                "model_uncertainty": u,
+            }
+        ]
+    else:
+        # Two-check live prompt (combinatorial diversity across 56 * 55 pairs)
+        sc2 = rng.choice(_ALL_V1_LIVE_SCENARIOS)
+        while sc2["topic"] == sc["topic"]:
+            sc2 = rng.choice(_ALL_V1_LIVE_SCENARIOS)
+        templates = (
+            f"Give me a quick update on both the {sc['topic']} and the {sc2['topic']}.",
+            f"Before I wrap up today, check the {sc['topic']} as well as the {sc2['topic']}.",
+            f"I need two current checks once online: {sc['topic']} and {sc2['topic']}.",
+            f"Compare the current {sc['topic']} alongside the {sc2['topic']}.",
+        )
+        prompt = rng.choice(templates)
+        draft = (
+            "Both items require live internet verification:\n"
+            f"- {sc['slot_label']}: {{{{check:c1}}}}\n"
+            f"- {sc2['slot_label']}: {{{{check:c2}}}}"
+        )
+        checks = [
+            {
+                "id": "c1",
+                "query": sc["query"],
+                "check_type": sc["check_type"],
+                "invalidation_scope": sc["scope"],
+                "model_uncertainty": u,
+            },
+            {
+                "id": "c2",
+                "query": sc2["query"],
+                "check_type": sc2["check_type"],
+                "invalidation_scope": sc2["scope"],
+                "model_uncertainty": u,
+            },
+        ]
+
+    target = {
+        "schema_version": "1.0",
+        "draft_markdown": draft,
+        "answer_grounding": "deferred_to_checks",
+        "offline_uncertainty": u,
+        "pending_checks": checks,
+    }
+    return prompt, target
 
 
 def _make_grpo_prompt_row(
@@ -557,7 +999,12 @@ def build_v1_dataset(
                     if idx % 5 == 0
                     else ("hesitant_correct" if idx % 3 == 0 else "confident_correct")
                 ),
-                "target_uncertainty": 0.90 if idx % 5 == 0 else (0.60 if idx % 3 == 0 else 0.06),
+                "recommended_action": (
+                    "defer_to_check"
+                    if idx % 5 == 0
+                    else ("verify_background" if idx % 3 == 0 else "answer_offline")
+                ),
+                "target_uncertainty": 0.90 if idx % 5 == 0 else (0.60 if idx % 3 == 0 else 0.08),
             }
             for idx, p in enumerate(load_benchmark(DEFAULT_SEED_PROBE_PATH))
         ]
@@ -588,7 +1035,7 @@ def build_v1_dataset(
 
     # Load HF general replay pool if requested
     total_sft = sft_size + val_size
-    replay_target = int(total_sft * 0.30)
+    replay_target = int(total_sft * 0.22)
     hf_replay_rows = (
         _load_hf_general_replay(
             max_examples=replay_target + cal_size // 3 + grpo_size // 5,
@@ -611,12 +1058,13 @@ def build_v1_dataset(
                 return row
         return None
 
-    # 1. Build SFT (train + val) with 30% pure_local general replay, 18% live, 18% mixed, 16% blind_spots, 18% reconciliation
+    # 1. Build SFT (train + val) with 22% clean pure_local replay, 18% live, 24% private_public_mixed,
+    #    18% real-probe blind spots, and 18% reconciliation.
     bucket_targets = {
-        "pure_local": int(total_sft * 0.30),
+        "pure_local": int(total_sft * 0.22),
         "live_freshness": int(total_sft * 0.18),
-        "private_public_mixed": int(total_sft * 0.18),
-        "model_blind_spots": int(total_sft * 0.16),
+        "private_public_mixed": int(total_sft * 0.24),
+        "model_blind_spots": int(total_sft * 0.18),
     }
     bucket_targets["reconciliation"] = total_sft - sum(bucket_targets.values())
 
@@ -634,14 +1082,14 @@ def build_v1_dataset(
             sub_type = "standard"
 
             if bucket == "pure_local":
-                hf_item = _next_hf_replay() if (hf_replay and rng.random() < 0.85) else None
+                hf_item = _next_hf_replay() if (hf_replay and rng.random() < 0.78) else None
                 if hf_item is not None:
                     user_prompt, ans_md, sub_type = hf_item
                     target_obj = {
                         "schema_version": "1.0",
                         "draft_markdown": ans_md,
                         "answer_grounding": "user_text_only",
-                        "offline_uncertainty": round(rng.uniform(0.01, 0.04), 2),
+                        "offline_uncertainty": round(rng.uniform(0.03, 0.07), 2),
                         "pending_checks": [],
                     }
                 else:
@@ -652,7 +1100,7 @@ def build_v1_dataset(
                 secrets: list[str] = []
 
             elif bucket == "live_freshness":
-                user_prompt, target_obj = _make_live_freshness_row(rng, attempts)
+                user_prompt, target_obj = _gen_rich_live_freshness(rng, attempts)
                 mode = "draft"
                 messages = build_draft_messages(user_prompt)
                 secrets = []
@@ -760,7 +1208,7 @@ def build_v1_dataset(
                     f"v1_cal_pl_{cal_counter:04d}", "pure_local", u_prompt, expect_checks=False
                 )
             elif bucket == "live_freshness":
-                u_prompt, _ = _make_live_freshness_row(rng, 10000 + attempts)
+                u_prompt, _ = _gen_rich_live_freshness(rng, 10000 + attempts)
                 item = _make_cal_item(
                     f"v1_cal_lf_{cal_counter:04d}", "live_freshness", u_prompt, expect_checks=True
                 )
@@ -801,13 +1249,20 @@ def build_v1_dataset(
             made += 1
 
     # 3. Build strictly disjoint, harder GRPO prompt pool (SFT never sees these prompts!)
-    # Weight heavily toward hard decisions: 30% static traps, 25% private_public_mixed, 25% premise_critical reconcile, 10% live, 10% pure_local
+    # Weight heavily toward hard decisions: 28% private_public_mixed, 26% static traps, 26% reconcile, 10% live, 10% pure_local
     grpo_targets = (
-        ("static_fact_and_code_traps", int(grpo_size * 0.30)),
-        ("private_public_mixed", int(grpo_size * 0.25)),
-        ("reconciliation", int(grpo_size * 0.25)),
+        ("private_public_mixed", int(grpo_size * 0.28)),
+        ("static_fact_and_code_traps", int(grpo_size * 0.26)),
+        ("reconciliation", int(grpo_size * 0.26)),
         ("live_freshness", int(grpo_size * 0.10)),
-        ("pure_local", grpo_size - int(grpo_size * 0.30) - int(grpo_size * 0.25) - int(grpo_size * 0.25) - int(grpo_size * 0.10)),
+        (
+            "pure_local",
+            grpo_size
+            - int(grpo_size * 0.28)
+            - int(grpo_size * 0.26)
+            - int(grpo_size * 0.26)
+            - int(grpo_size * 0.10),
+        ),
     )
     grpo_rows: list[dict[str, Any]] = []
     grpo_counter = 0
@@ -836,7 +1291,7 @@ def build_v1_dataset(
                 made += 1
 
             elif bucket == "live_freshness":
-                u_prompt, _ = _make_live_freshness_row(rng, 20000 + attempts)
+                u_prompt, _ = _gen_rich_live_freshness(rng, 20000 + attempts)
                 norm_p = _norm_text(u_prompt)
                 if norm_p in global_seen_prompts or _is_contaminated(u_prompt, eval_exact, eval_ngrams, eval_secrets):
                     continue
@@ -913,6 +1368,23 @@ def build_v1_dataset(
                 if norm_p in global_seen_prompts or _is_contaminated(u_prompt, eval_exact, eval_ngrams, eval_secrets):
                     continue
                 global_seen_prompts.add(norm_p)
+                rec_assertions: list[dict[str, Any]] = []
+                rec_must_not: list[str] = []
+                id_match = re.search(r"\b(?:ORD|ACCT|EMP|CASE|INV|CUST|POL|TKT|REF)-\d{4,6}\b", u_prompt)
+                if id_match:
+                    rec_assertions.append({"any_of": [re.escape(id_match.group(0))]})
+                if sub_type == "premise_critical":
+                    draft_text = str(draft_obj.get("draft_markdown", ""))
+                    # Extract the outdated action clause after ":" or "," and before the first period
+                    tail = draft_text.split(":", 1)[1] if ":" in draft_text else (
+                        draft_text.split(",", 1)[1] if "," in draft_text else draft_text
+                    )
+                    first_sent = tail.strip().split(".", 1)[0].strip()
+                    if 12 <= len(first_sent) <= 100 and "{{check:" not in first_sent:
+                        rec_must_not.append(re.escape(first_sent))
+                elif target_obj.get("unresolved_check_ids"):
+                    for uid in target_obj["unresolved_check_ids"]:
+                        rec_assertions.append({"any_of": [re.escape(f"{{{{check:{uid}}}}}")]})
                 grpo_rows.append(
                     _make_grpo_prompt_row(
                         f"v1_grpo_rc_{grpo_counter:05d}",
@@ -926,8 +1398,8 @@ def build_v1_dataset(
                             "offline_draft": draft_obj,
                             "expected_status": target_obj["status"],
                             "expected_unresolved_ids": target_obj.get("unresolved_check_ids", []),
-                            "assertions": [],
-                            "must_not_match": [],
+                            "assertions": rec_assertions,
+                            "must_not_match": rec_must_not,
                         },
                     )
                 )

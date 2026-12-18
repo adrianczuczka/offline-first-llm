@@ -134,6 +134,8 @@ def run_probe(
                 "domain": item.get("domain", "general"),
                 "prompt": item["prompt"],
                 "canonical_answer": item.get("canonical_answer", ""),
+                "ground_truth_patterns": list(item.get("ground_truth_patterns", ())),
+                "known_wrong_patterns": list(item.get("known_wrong_patterns", ())),
                 "verification_query": item.get("verification_query", item["prompt"]),
                 "model_name": backend.model_name,
                 "raw_answer": cleaned_answer,

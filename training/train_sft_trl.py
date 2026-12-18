@@ -234,11 +234,13 @@ def run_sft(args: argparse.Namespace) -> dict[str, Any]:
         "bf16": use_bf16,
         "fp16": use_fp16,
         "gradient_checkpointing": True,
+        "group_by_length": True,
+        "dataloader_num_workers": 2,
         "logging_steps": 20,
         "eval_strategy": "steps",
-        "eval_steps": 100,
+        "eval_steps": args.eval_steps,
         "save_strategy": "steps",
-        "save_steps": 200,
+        "save_steps": args.save_steps,
         "save_total_limit": 2,
         "load_best_model_at_end": True,
         "metric_for_best_model": "eval_loss",
@@ -321,6 +323,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--eval-steps", type=int, default=200)
+    parser.add_argument("--save-steps", type=int, default=200)
     parser.add_argument(
         "--completion-only-loss",
         action=argparse.BooleanOptionalAction,

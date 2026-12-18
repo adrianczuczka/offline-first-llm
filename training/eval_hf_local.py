@@ -23,6 +23,7 @@ from typing import Any, Mapping, Sequence
 
 from evals.grader import DEFAULT_CORPUS_PATH, format_markdown_report
 from evals.runner import ModelCallResult, run_evaluation
+from offline_first_llm.calibration import CalibratedUncertaintyScorer
 from offline_first_llm.uncertainty import UncertaintyStats, sequence_uncertainty_stats
 
 
@@ -160,6 +161,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--per-bucket", type=int, default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--max-new-tokens", type=int, default=768)
+    parser.add_argument(
+        "--calibrator",
+        default=None,
+        help="Optional path to fitted Phase 4 calibrator JSON weights.",
+    )
     parser.add_argument("--output", default=None)
     parser.add_argument("--dry-run", action="store_true", help="Validate paths without loading weights.")
     args = parser.parse_args(argv)
@@ -185,6 +191,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_new_tokens=args.max_new_tokens,
         disable_thinking=True,
     )
+    calibrator = (
+        CalibratedUncertaintyScorer.from_json(args.calibrator) if args.calibrator else None
+    )
     report = run_evaluation(
         backend=backend,
         dataset_path=args.dataset,
@@ -192,6 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         limit=args.limit,
         per_bucket=args.per_bucket,
         show_progress=True,
+        calibrator=calibrator,
     )
     print(format_markdown_report(report, model_name=backend.model_name))
 

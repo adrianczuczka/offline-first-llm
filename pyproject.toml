@@ -19,7 +19,8 @@ dev = [
 
 [project.scripts]
 offline-first-eval = "evals.runner:main"
+offline-llm = "cli.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src", "."]
-include = ["offline_first_llm*", "evals*", "data*", "training*", "calibration*"]
+include = ["offline_first_llm*", "evals*", "data*", "training*", "calibration*", "cli*"]

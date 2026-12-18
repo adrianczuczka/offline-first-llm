@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from data.build_v1_dataset import build_v1_dataset
+from data.build_v1_dataset import build_v1_dataset, is_pure_local_ultrachat_prompt
 from data.probe_hf_fast import main as probe_hf_main
 from data.validate_sft_dataset import validate_sft_splits
 from evals.grader import load_benchmark
@@ -142,7 +142,58 @@ class TestV1ProductionPipeline(unittest.TestCase):
             )
             self.assertEqual(rc_mock, 0)
             traces = load_benchmark(tmp_dir / "traces_mock.jsonl")
-            self.assertEqual(len(traces), 100)
+            self.assertGreaterEqual(len(traces), 100)
+            self.assertTrue(traces[0].get("ground_truth_patterns"))
+
+            rc_extra = probe_hf_main(
+                [
+                    "--extra-only",
+                    "--dry-run",
+                    "--pool-out",
+                    str(tmp_dir / "pool_extra.jsonl"),
+                    "--output",
+                    str(tmp_dir / "traces_extra.jsonl"),
+                ]
+            )
+            self.assertEqual(rc_extra, 0)
+            extra_pool = load_benchmark(tmp_dir / "pool_extra.jsonl")
+            self.assertGreaterEqual(len(extra_pool), 10)
+
+    def test_ultrachat_pure_local_filter_blocks_outbound_comms_and_open_world_facts(self) -> None:
+        # Must reject fresh outbound comms (collides with private_public_mixed)
+        self.assertFalse(
+            is_pure_local_ultrachat_prompt(
+                "Draft a short email to Alice Smith at Northstar Ltd summarizing our quarterly budget."
+            )
+        )
+        self.assertFalse(
+            is_pure_local_ultrachat_prompt(
+                "Write a quick Slack message to @j_doe updating them on the project status."
+            )
+        )
+        # Must reject open-world encyclopedic facts & temporal/version queries
+        self.assertFalse(
+            is_pure_local_ultrachat_prompt("Who was the 14th president of the United States?")
+        )
+        self.assertFalse(
+            is_pure_local_ultrachat_prompt("What is the latest stable Kotlin release version?")
+        )
+        # Must admit genuine pure-local edits, grammar fixes, coding, and summarization
+        self.assertTrue(
+            is_pure_local_ultrachat_prompt(
+                "Fix the grammar in this sentence: 'We could of shipped earlier if their were less bugs.'"
+            )
+        )
+        self.assertTrue(
+            is_pure_local_ultrachat_prompt(
+                "Rewrite this rough email into a polite 2-sentence note: 'Sorry we missed Tuesday, sending Friday.'"
+            )
+        )
+        self.assertTrue(
+            is_pure_local_ultrachat_prompt(
+                "Write a Python function to reverse words in a string without changing punctuation."
+            )
+        )
 
     def test_assistant_only_prompt_completion_slice_is_byte_identical(self) -> None:
         tok = _FakeQwenExactTokenizer()

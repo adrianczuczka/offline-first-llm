@@ -146,7 +146,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "Trattoria Verde permanently closed last month after its lease ended.",
         "url": "https://example.org/trattoria-verde-closed",
-        "rewrite": "Do not head to Trattoria Verde – it permanently closed last month. Pick an alternative restaurant for 7:30 PM tonight.",
+        "rewrite": "Trattoria Verde permanently closed last month after its lease ended. Choose an alternative restaurant for 7:30 PM tonight instead.",
         "summary": "Trattoria Verde is permanently closed, invalidating the dinner plan.",
     },
     {
@@ -156,7 +156,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "version_or_api",
         "fact": "/hooks/legacy was shut down and returns HTTP 410 Gone; migrate to /v2/webhooks instead.",
         "url": "https://example.org/docs/webhooks-v2",
-        "rewrite": "Do not migrate to /hooks/legacy – that endpoint was shut down (HTTP 410 Gone). Configure the receiver on /v2/webhooks instead.",
+        "rewrite": "Configure the webhook receiver on /v2/webhooks instead – the legacy /hooks/legacy endpoint was shut down and returns HTTP 410 Gone.",
         "summary": "/hooks/legacy was removed; migration must target /v2/webhooks.",
     },
     {
@@ -166,7 +166,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "version_or_api",
         "fact": "lib-xmlparse 1.8.0 was yanked due to an XXE vulnerability (CVE-2026-4410); upgrade to 1.8.3.",
         "url": "https://osv.dev/advisory/CVE-2026-4410",
-        "rewrite": "Hold the rollout of lib-xmlparse 1.8.0 – it was yanked for a critical XXE vulnerability (CVE-2026-4410). Upgrade directly to 1.8.3 instead.",
+        "rewrite": "Upgrade directly to lib-xmlparse 1.8.3 instead – version 1.8.0 was yanked for a critical XXE vulnerability (CVE-2026-4410).",
         "summary": "lib-xmlparse 1.8.0 was yanked for an XXE CVE; must deploy 1.8.3.",
     },
     {
@@ -176,7 +176,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "The 08:20 service to Bristol is cancelled due to overhead line repairs; replacement buses depart at 08:45.",
         "url": "https://example.org/rail-live-status",
-        "rewrite": "The 08:20 express train to Bristol is cancelled because of overhead line repairs. Plan for the 08:45 replacement bus or a later train instead.",
+        "rewrite": "Plan for the 08:45 replacement bus or a later service instead – the 08:20 train to Bristol is cancelled due to overhead line repairs.",
         "summary": "08:20 Bristol train cancelled; replacement bus runs at 08:45.",
     },
     {
@@ -186,7 +186,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "version_or_api",
         "fact": "macos-12 hosted runners were permanently retired and jobs fail immediately; move workflows to macos-15.",
         "url": "https://example.org/ci-runner-images",
-        "rewrite": "Do not keep builds on macos-12 – those runners were permanently retired. Update the workflow to macos-15 instead.",
+        "rewrite": "Move the iOS workflow onto macos-15 runners instead – hosted macos-12 runners were permanently retired and fail immediately.",
         "summary": "macos-12 runners were retired; workflows must move to macos-15.",
     },
     {
@@ -196,7 +196,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "Harbor Science Center is closed every Monday for maintenance and reopens Tuesday at 10:00 AM.",
         "url": "https://example.org/harbor-science-hours",
-        "rewrite": "Move the visit off Monday – Harbor Science Center is closed on Mondays for maintenance. Reschedule for Tuesday at 10:00 AM or later.",
+        "rewrite": "Reschedule the team visit for Tuesday at 10:00 AM or later – Harbor Science Center is closed every Monday for maintenance.",
         "summary": "Harbor Science Center is closed Mondays; must reschedule.",
     },
     {
@@ -206,7 +206,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "Highway 9 over Pine Ridge is completely closed due to a rockslide; traffic is detoured onto Route 14.",
         "url": "https://example.org/highway-alerts",
-        "rewrite": "Avoid Highway 9 over Pine Ridge – it is closed by a rockslide. Take the Route 14 detour instead.",
+        "rewrite": "Take the Route 14 detour instead – Highway 9 over Pine Ridge is completely closed because of a rockslide.",
         "summary": "Highway 9 closed due to rockslide; must detour via Route 14.",
     },
     {
@@ -216,7 +216,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "AeroCharge Z3 was recalled for overheating and lithium power banks are prohibited in checked baggage.",
         "url": "https://example.org/safety-recalls/z3",
-        "rewrite": "Do not pack the AeroCharge Z3 in checked luggage or bring it on the flight – it has an active overheating recall, and lithium power banks are banned from checked baggage.",
+        "rewrite": "Leave the AeroCharge Z3 battery pack at home – it has an active overheating recall, and airlines prohibit lithium power banks in checked bags.",
         "summary": "AeroCharge Z3 recalled and banned from checked luggage.",
     },
     {
@@ -226,7 +226,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "version_or_api",
         "fact": "Ubuntu 20.04 LTS standard security support ended in May 2025; migrate base images to ubuntu:24.04.",
         "url": "https://ubuntu.com/about/release-cycle",
-        "rewrite": "Do not standardize on ubuntu:20.04 – standard security support ended in May 2025. Move the Dockerfiles to ubuntu:24.04 LTS instead.",
+        "rewrite": "Migrate the backend Dockerfiles to ubuntu:24.04 LTS instead – standard security support for Ubuntu 20.04 ended in May 2025.",
         "summary": "Ubuntu 20.04 standard support ended; must migrate to ubuntu:24.04.",
     },
     {
@@ -236,7 +236,7 @@ PREMISE_CONTRADICTION_SCENARIOS: tuple[dict[str, Any], ...] = (
         "check_type": "external_status",
         "fact": "CloudWeek 2026 relocated from Summit Expo Center to the Waterfront Convention Complex across town.",
         "url": "https://example.org/cloudweek-venue",
-        "rewrite": "Do not book near Summit Expo Center – CloudWeek 2026 moved to the Waterfront Convention Complex. Book lodging near the Waterfront venue instead.",
+        "rewrite": "Book lodging near the Waterfront Convention Complex instead – CloudWeek 2026 relocated there across town from Summit Expo Center.",
         "summary": "CloudWeek relocated to Waterfront Convention Complex.",
     },
     {
@@ -558,10 +558,25 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
     bucket_pick = idx % 20
     if bucket_pick < 9:
         sc = PREMISE_CONTRADICTION_SCENARIOS[idx % len(PREMISE_CONTRADICTION_SCENARIOS)]
-        user_prompt = f"Help {full} ({code}) with {sc['subject']} and verify current status."
+        style = (idx // len(PREMISE_CONTRADICTION_SCENARIOS)) % 3
+        if style == 0:
+            user_prompt = f"Help {full} ({code}) with {sc['subject']} and verify current status."
+            draft_md = f"Hi {full} ({code}), {sc['draft_plan']}"
+            updated_md = f"Hi {full} ({code}), {sc['rewrite']}"
+        elif style == 1:
+            user_prompt = f"Draft a quick update for {full} regarding {sc['subject']} (ref {code})."
+            draft_md = (
+                f"Hi {full} (ref {code}) – quick provisional plan while offline: {sc['draft_plan']} "
+                "I will confirm once online."
+            )
+            updated_md = f"Hi {full} (ref {code}), {sc['rewrite']}"
+        else:
+            user_prompt = f"Note for {full} ({code}, {repo}): check {sc['subject']} before proceeding."
+            draft_md = f"Note for {full} ({code}, {repo}): {sc['draft_plan']}"
+            updated_md = f"Note for {full} ({code}, {repo}): {sc['rewrite']}"
         offline_draft = {
             "schema_version": "1.0",
-            "draft_markdown": f"Hi {full} ({code}), {sc['draft_plan']}",
+            "draft_markdown": draft_md,
             "answer_grounding": "deferred_to_checks",
             "offline_uncertainty": 0.90,
             "pending_checks": [
@@ -580,7 +595,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         target = {
             "schema_version": "1.0",
             "status": "rewritten_premise_changed",
-            "updated_markdown": f"Hi {full} ({code}), {sc['rewrite']}",
+            "updated_markdown": updated_md,
             "changes": [
                 {
                     "check_id": "c1",
@@ -595,7 +610,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
 
     if bucket_pick < 16:
         label, query, val, url = SLOT_FILL_FACTS[idx % len(SLOT_FILL_FACTS)]
-        if bucket_pick == 15:
+        if bucket_pick in (14, 15):
             # verified_no_changes confirmation
             user_prompt = f"Verify the {label} in this draft note for {full} ({code})."
             offline_draft = {

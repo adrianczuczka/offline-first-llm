@@ -4,7 +4,7 @@ An open-source offline-first language model, dataset, and post-training recipe f
 
 ## Plain-English Summary
 
-Most small on-device models force a bad trade-off when you are offline: either they refuse to answer, or they guess confidently and mix wrong facts into useful text. `offline-first-llm` takes a different approach: the model gives you a working draft immediately and attaches a structured list of the exact facts it needs to verify once you reconnect. It separates safe local work (such as rewriting or summarizing your text) from live or uncertain external claims, filters queued queries to keep private details on your device, and cleanly reconciles the draft when internet results arrive. This repository contains the output contract, deterministic 300-item dev/test evaluation suite with a frozen BM25 retrieval corpus, dataset generation roadmap, two-stage post-training recipe (LoRA fine-tuning plus calibration reinforcement learning), and a planned reference CLI.
+Most small on-device models force a bad trade-off when you are offline: either they refuse to answer, or they guess confidently and mix wrong facts into useful text. `offline-first-llm` takes a different approach: the model gives you a working draft immediately and attaches a structured list of the exact facts it needs to verify once you reconnect. It separates safe local work (such as rewriting or summarizing your text) from live or uncertain external claims, filters queued queries fail-closed to keep private details on your device, calibrates turn-level uncertainty in under 1 ms, and cleanly reconciles the draft when internet results arrive. This repository contains the output contract, deterministic dev/OOD/test evaluation suite with frozen BM25 corpora, 4-way disjoint dataset and two-stage post-training pipeline (SFT + disjoint GRPO), fitted `< 1 ms` companion calibrators, full `v1.2` benchmark results, and the `offline-llm` SQLite-backed reference CLI.
 
 ---
 
@@ -49,34 +49,50 @@ The model outputs lean, machine-readable JSON validated against [`schemas/offlin
 
 ---
 
+### `v1.2` Benchmark Snapshot (`Qwen3-4B`, Quantized + Calibrated)
+
+Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md). `evals/datasets/v1_test.jsonl` (`N = 200`) was kept strictly locked and evaluated **once** after `v1.2` cleared dev and OOD checks.
+
+| Checkpoint | Eval Split | Overall | Schema Valid | Unnec. Defer | BM25 R@3 | Raw PII (Escaped) | Reconcile | Adaptive ECE |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Base `Qwen3-4B-Q4_K_M` | `v0_dev` (`100`) | `78.0%` | `94.0%` | `0.0%` | `77.5%` | `0.0%` (`0.0%`) | `70.0%` | `0.1306` |
+| **v1.2 GRPO `Q6_K` (`3.1 GB`)** | `v0_dev` (`100`) | **`93.0%`** | `98.0%` | **`0.0%`** | **`97.5%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0328`** |
+| **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | `v0_dev` (`100`) | **`93.0%`** | `99.0%` | **`0.0%`** | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0235`** |
+| **v1.2 GRPO `Q6_K` (`3.1 GB`)** | `v1_ood_dev` (`50`) | **`88.0%`** | **`100.0%`** | **`0.0%`** | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0479`** |
+| **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | `v1_ood_dev` (`50`) | **`88.0%`** | **`100.0%`** | **`0.0%`** | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | `0.0863` |
+| **v1.2 GRPO `Q6_K` (`3.1 GB`)** | **Locked `v1_test` (`200`)** | **`89.0%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | **`0.0%`** (`0.0%`) | **`97.5%`** | **`0.0338`** |
+| **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | **Locked `v1_test` (`200`)** | **`89.5%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | `0.6%` (**`0.0%`**) | **`97.5%`** | **`0.0332`** |
+
+---
+
 ## Quickstart
 
 `offline-first-llm` has zero third-party runtime dependencies (Python 3.11+ standard library only).
 
 ```bash
-# Run all contract, privacy, BM25 retrieval, uncertainty, split integrity, and Phase 2 data tests
+# Run all 64 contract, privacy, BM25 retrieval, uncertainty, calibration, pipeline, and CLI tests
 make test
 
 # Verify the 200-item held-out v1_test benchmark against the deterministic mock oracle
 make eval-mock
 
-# Phase 2: probe Qwen3-4B locally to map its factual blind spots, then build & audit the 5k SFT set
-PYTHONPATH=src:. python3 -m data.probe_base_model \
-  --backend openai \
+# Run the Phase 5 offline-first CLI against a local llama-server (draft -> sync -> reconcile)
+PYTHONPATH=src:. python3 -m cli.app draft \
   --base-url http://127.0.0.1:8080/v1 \
-  --model qwen3-4b-q4km \
+  --model v12-q4km \
   --disable-thinking \
-  --input data/seed_probe_pool.jsonl \
-  --output data/generated/qwen3_4b_probe_traces.jsonl
+  --json-schema \
+  --calibrator calibration/v12_grpo_q4km_calibrator.json \
+  "Draft an update for Alex Rivera (INV-48210) with today's EUR to USD exchange rate."
 
-PYTHONPATH=src:. python3 -m data.build_sft_dataset \
-  --probe-traces data/generated/qwen3_4b_probe_traces.jsonl \
-  --target-size 5000 \
-  --output-dir data/generated/sft_poc_v1
+PYTHONPATH=src:. python3 -m cli.app sync --draft-id 1 --adapter ddg
 
-PYTHONPATH=src:. python3 -m data.validate_sft_dataset \
-  --train data/generated/sft_poc_v1/train.jsonl \
-  --val data/generated/sft_poc_v1/val.jsonl
+PYTHONPATH=src:. python3 -m cli.app reconcile \
+  --draft-id 1 \
+  --base-url http://127.0.0.1:8080/v1 \
+  --model v12-q4km \
+  --disable-thinking \
+  --json-schema
 ```
 
 ---
@@ -86,6 +102,7 @@ PYTHONPATH=src:. python3 -m data.validate_sft_dataset \
 ```text
 offline-first-llm/
 ├── docs/
+│   ├── MODEL_CARD.md                        # Official v1.2 model card, locked v1_test benchmarks, and honest limitations
 │   ├── LEARNING_GUIDE.md                    # Plain-English Android-to-AI & robotics guide with toy examples
 │   ├── PLAN.md                              # Phased roadmap, dataset design, RL rewards, and release gates
 │   ├── PHASE1_BASELINE.md                   # Live Qwen3-4B vs Gemma-3-4B baseline (78% vs 42% on v0_dev)
@@ -94,38 +111,52 @@ offline-first-llm/
 │   ├── offline_draft_v1.schema.json         # Lean draft contract (answer_grounding, offline_uncertainty, pending_checks)
 │   └── reconciliation_v1.schema.json        # Online reconciliation + structured diff contract
 ├── src/offline_first_llm/
-│   ├── contracts.py                         # Schema + semantic cross-reference validators
+│   ├── contracts.py                         # Schema + semantic cross-reference validators + GBNF JSON schema builder
 │   ├── privacy.py                           # Fail-closed PII regex + label-free prompt open-vocab privacy gate
 │   ├── prompts.py                           # Offline drafting and reconciliation prompt builders
-│   └── uncertainty.py                       # Token entropy, log-loss, Brier score, adaptive ECE, ROC-AUC, bootstrap 95% CIs
+│   ├── uncertainty.py                       # Token entropy, log-loss, Brier score, adaptive ECE, ROC-AUC, bootstrap 95% CIs
+│   └── calibration.py                       # Pure-Python < 1 ms L2 logistic uncertainty calibrator
+├── calibration/
+│   ├── fit_calibrator.py                    # 5-fold stratified OOF CV calibrator fitter
+│   ├── v12_grpo_q6k_calibrator.json         # Fitted v1.2 Q6_K companion calibrator weights (0.0028 ms/item)
+│   └── v12_grpo_q4km_calibrator.json        # Fitted v1.2 imatrix-Q4_K_M companion calibrator weights (0.0027 ms/item)
+├── cli/
+│   ├── app.py                               # offline-llm CLI (draft, sync, reconcile, list, show) with fail-closed privacy gate
+│   ├── store.py                             # Local SQLite draft & pending-check queue
+│   ├── search.py                            # Pluggable search adapters (DuckDuckGo + Wikipedia, local BM25 corpus, manual)
+│   └── diff.py                              # Terminal draft renderer and ANSI unified diff viewer
 ├── data/
-│   ├── seed_probe_pool.jsonl                # 100 verifiable static probes disjoint from v0_dev and v1_test
-│   ├── probe_base_model.py                  # Probes Qwen3-4B locally to map real blind spots + token entropy
-│   ├── build_sft_dataset.py                 # 5-bucket ChatML SFT generator (train.jsonl + val.jsonl)
+│   ├── seed_probe_pool.jsonl                # 100 verifiable static probes disjoint from eval splits
+│   ├── probe_base_model.py                  # Probes base models locally to map real blind spots + token entropy
+│   ├── probe_hf_fast.py                     # Fast 519-item GPU base-model prober (curated + static TriviaQA + spec traps)
+│   ├── build_sft_dataset.py                 # 5-bucket ChatML SFT generator (PoC 5k)
+│   ├── build_v1_dataset.py                  # 4-way disjoint v1/v1.2 builder (train, val, cal, grpo_prompts, imatrix_calib)
 │   └── validate_sft_dataset.py              # Strict contract, 0% PII, and 4-gram Jaccard anti-contamination auditor
 ├── training/
 │   ├── rewards.py                           # Programmatic GRPO reward (format, privacy, asymmetric deferral, Brier)
 │   ├── prep_training_data.py                # Exporters for MLX LoRA and TRL GRPO prompt datasets
 │   ├── train_sft_mlx.py                     # Local Apple Silicon LoRA SFT launcher (mlx-lm)
-│   ├── train_sft_trl.py                     # Google Colab / CUDA LoRA & QLoRA SFT trainer (TRL + PEFT)
-│   ├── train_grpo_trl.py                    # Google Colab / CUDA GRPO calibration RL trainer
-│   └── merge_and_export_gguf.sh             # Merge & quantize HF checkpoint to GGUF Q4_K_M
+│   ├── train_sft_trl.py                     # CUDA LoRA & QLoRA SFT trainer (assistant-only loss, TRL + PEFT)
+│   ├── train_grpo_trl.py                    # CUDA disjoint GRPO trainer with CollapseGuardState early stop
+│   ├── eval_hf_local.py                     # Fast in-process HF evaluator with real token logprobs and calibrator support
+│   └── export_v1_gguf.sh                    # llama-imatrix + Q6_K and imatrix-Q4_K_M GGUF exporter
 ├── evals/
 │   ├── datasets/v0_dev.jsonl                # 100-item development split (20 per bucket)
+│   ├── datasets/v1_ood_dev.jsonl            # 50-item non-templated OOD dev split + v1_ood_corpus.jsonl
 │   ├── datasets/v1_test.jsonl               # 200-item strictly disjoint held-out test split (40 per bucket)
 │   ├── datasets/frozen_web_corpus.jsonl     # 85-document frozen web snapshot (60 targets + 25 hard distractors)
 │   ├── build_datasets.py                    # Reproducible dataset & corpus builder
 │   ├── retrieval.py                         # Pure-Python Okapi BM25 retriever (Recall@3 query utility grading)
 │   ├── grader.py                            # Negation-aware deterministic grader + 95% bootstrap CIs
 │   └── runner.py                            # OpenAI-compatible HTTP runner + deterministic mock backends
-└── tests/                                   # Unit and end-to-end harness tests (46 tests)
+└── tests/                                   # Unit and end-to-end harness tests (64 tests)
 ```
-
-Planned next directories: `calibration/` (Phase 4 `< 1 ms` calibrator) and `cli/` (Phase 5 local offline-to-online CLI).
 
 ---
 
 ## Documentation
+
+- **[`v1.2` Model Card & Benchmark Report](docs/MODEL_CARD.md)** – Official locked `v1_test.jsonl` results, full checkpoint progression, companion calibrator metrics, CLI usage, and honest limitations.
 
 - **[Android-to-AI & Robotics Learning Guide](docs/LEARNING_GUIDE.md)** – Plain-English walkthrough of every ML concept, numerical toy examples, glossary, and how each pattern transfers to robotics.
 - **[Implementation Plan](docs/PLAN.md)** – Full 5-phase roadmap, release gates, risks, and compute estimates.
