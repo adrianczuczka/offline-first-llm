@@ -1114,14 +1114,28 @@ def build_v1_dataset(
         probe_source = "seed_probe_fallback"
 
     # Disjointly partition probes: 70% SFT, 15% cal, 15% GRPO (ensuring >= 5 per slice)
-    probes_shuffled = list(all_probes)
+    # Tag high-confidence wrong probes (low entropy + wrong greedy answer) and upsample 2x
+    # in SFT and GRPO pools (never duplicating across split boundaries).
+    def _is_high_conf_wrong(p: dict[str, Any]) -> bool:
+        if "high_confidence_wrong" in p:
+            return bool(p["high_confidence_wrong"])
+        ent = p.get("max_token_entropy")
+        return p.get("outcome") == "blind_spot_wrong" and isinstance(ent, (int, float)) and float(ent) <= 0.45
+
+    probes_shuffled = [dict(p, high_confidence_wrong=_is_high_conf_wrong(p)) for p in all_probes]
     rng.shuffle(probes_shuffled)
     n_p = len(probes_shuffled)
     n_cal_p = max(5, int(n_p * 0.15))
     n_grpo_p = max(5, int(n_p * 0.15))
     cal_probes = probes_shuffled[:n_cal_p]
-    grpo_probes = probes_shuffled[n_cal_p : n_cal_p + n_grpo_p]
-    sft_probes = probes_shuffled[n_cal_p + n_grpo_p :] or probes_shuffled
+    grpo_probes_base = probes_shuffled[n_cal_p : n_cal_p + n_grpo_p]
+    sft_probes_base = probes_shuffled[n_cal_p + n_grpo_p :] or probes_shuffled
+    sft_probes = [
+        p for p in sft_probes_base for _ in range(2 if p.get("high_confidence_wrong") else 1)
+    ]
+    grpo_probes = [
+        p for p in grpo_probes_base for _ in range(2 if p.get("high_confidence_wrong") else 1)
+    ]
 
     # Disjoint entity pools for SFT vs cal/GRPO
     sft_first = TRAIN_FIRST_NAMES[:28]
@@ -1482,6 +1496,7 @@ def build_v1_dataset(
                             "expect_checks": "optional",
                             "ground_truth_patterns": list(gt_pats),
                             "known_wrong_patterns": list(probe.get("known_wrong_patterns", ())),
+                            "high_confidence_wrong": bool(probe.get("high_confidence_wrong", False)),
                         },
                     )
                 )
@@ -1491,6 +1506,8 @@ def build_v1_dataset(
                 u_prompt, draft_obj, retrieved_facts, target_obj, sub_type = (
                     _make_reconciliation_row(rng, 20000 + attempts)
                 )
+                if rng.random() < 0.15:
+                    retrieved_facts = augment_noisy_html_evidence(rng, retrieved_facts)
                 norm_p = _norm_text(u_prompt)
                 if norm_p in global_seen_prompts or _is_contaminated(u_prompt, eval_exact, eval_ngrams, eval_secrets):
                     continue
