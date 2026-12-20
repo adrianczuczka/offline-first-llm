@@ -62,6 +62,12 @@ Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CA
 | **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | `v1_ood_dev` (`50`) | **`88.0%`** | **`100.0%`** | **`0.0%`** | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | `0.0863` |
 | **v1.2 GRPO `Q6_K` (`3.1 GB`)** | **Locked `v1_test` (`200`)** | **`89.0%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | **`0.0%`** (`0.0%`) | **`97.5%`** | **`0.0338`** |
 | **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | **Locked `v1_test` (`200`)** | **`89.5%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | `0.6%` (**`0.0%`**) | **`97.5%`** | **`0.0332`** |
+| **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `v1_ood_dev` (`50`) | `84.0%` | **`100.0%`** | `10.0%` | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0320`** |
+| **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `conversational_dev` (`56`) | **`92.9%`** | **`100.0%`** | `5.4%` | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | `0.0765` |
+
+Pre-built GGUF weights and calibrators on Hugging Face:
+- **Fast Mobile / iOS (`1.05 GB`):** [`adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf)
+- **Higher Recall (`2.4 GB` / `3.1 GB`):** [`adriczuczka/offline-first-qwen3-4b-v1.2-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-4b-v1.2-gguf)
 
 ---
 

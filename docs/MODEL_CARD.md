@@ -78,6 +78,25 @@ All runs below use `--disable-thinking`. `v1.1` and `v1.2` quantized rows includ
 
 ---
 
+## Fast-Mobile Tier (`Qwen3-1.7B` `v1.3`, `1.05 GB` GGUF)
+
+To support mid-range Android devices and iOS RAM budgets (`< 2.5 GB` resident memory), we trained and exported a `Qwen3-1.7B` tier ([`adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf)) using the same pipeline plus our new contamination-checked `conversational_non_task` slice and strengthened GRPO over-deferral penalties (`-0.85` / `-1.25`).
+
+- **Base-model probe (`519` prompts):** `38.3%` accuracy, `61.7%` blind-spot rate (`320` blind spots), `0.7948` max-entropy error AUROC.
+- **Exported sizes:** `imatrix-Q4_K_M` = `1,056.1 MB` (`1,107,414,848 B`, `minFreeRamMb = 1536`), `Q6_K` = `1,352.1 MB` (`1,417,760,576 B`).
+- **Calibrators:** [`calibration/v13_1_7b_grpo_q4km_calibrator.json`](../calibration/v13_1_7b_grpo_q4km_calibrator.json) (`OOF Adaptive ECE 0.0089`, `platt_1f`) and [`calibration/v13_1_7b_grpo_q6k_calibrator.json`](../calibration/v13_1_7b_grpo_q6k_calibrator.json) (`OOF Adaptive ECE 0.0061`, `AUROC 0.9995`).
+
+| Checkpoint | Eval Split | Overall | Schema Valid | Unnec. Defer | BM25 R@3 | Raw PII | Reconcile | Adaptive ECE |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`)** | `v0_dev` (`100`) | `84.0%` | `96.0%` | **`0.0%`** | **`92.5%`** | `1.3%` | `80.0%` | `0.0526` |
+| **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`)** | `v1_ood_dev` (`50`) | `84.0%` | **`100.0%`** | `10.0%` | **`100.0%`** | **`0.0%`** | **`90.0%`** | **`0.0320`** |
+| **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`)** | `conversational_dev` (`56`) | **`92.9%`** | **`100.0%`** | `5.4%` | `N/A` | **`0.0%`** | `N/A` | `0.0765` |
+| **`1.7B v1.3 Q6_K` (`1.35 GB`)** | `v0_dev` (`100`) | `81.0%` | `96.0%` | **`0.0%`** | **`92.5%`** | `3.9%` | `75.0%` | **`0.0343`** |
+| **`1.7B v1.3 Q6_K` (`1.35 GB`)** | `v1_ood_dev` (`50`) | `86.0%` | **`100.0%`** | `20.0%` | **`100.0%`** | `2.5%` | **`90.0%`** | `0.0566` |
+| **`1.7B v1.3 Q6_K` (`1.35 GB`)** | `conversational_dev` (`56`) | `89.3%` | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** | `N/A` | `0.0540` |
+
+---
+
 ## Companion Calibrator (`< 1 ms` Pure Python)
 
 Fit via 5-fold stratified out-of-fold cross-validation on held-out `cal.jsonl` (`389`–`390` valid draft turns):
