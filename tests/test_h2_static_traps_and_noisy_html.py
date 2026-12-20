@@ -96,16 +96,20 @@ def test_mine_high_confidence_wrong_traces_tags_low_entropy_failures() -> None:
         {"id": "t1", "prompt": "Q1", "correct": True, "max_token_entropy": 0.1},
         {"id": "t2", "prompt": "Q2", "correct": False, "max_token_entropy": 0.18},
         {"id": "t3", "prompt": "Q3", "correct": False, "max_token_entropy": 1.15},
+        {"id": "t4", "prompt": "Q4", "passed": True, "max_entropy": 0.12},
+        {"id": "t5", "prompt": "Q5", "passed": False, "max_entropy": 0.22},
     ]
     mined, summary = mine_high_confidence_wrong_traces(traces, entropy_threshold=0.45)
-    assert summary["total_wrong"] == 2
-    assert summary["high_confidence_wrong"] == 1
-    assert len(mined) == 2
+    assert summary["total_wrong"] == 3
+    assert summary["high_confidence_wrong"] == 2
+    assert len(mined) == 3
     by_id = {r["id"]: r for r in mined}
     assert by_id["t2"]["high_confidence_wrong"] is True
     assert by_id["t2"]["priority_weight"] == 2.0
     assert by_id["t3"]["high_confidence_wrong"] is False
     assert by_id["t3"]["priority_weight"] == 1.0
+    assert by_id["t5"]["high_confidence_wrong"] is True
+    assert by_id["t5"]["priority_weight"] == 2.0
 
 
 def test_v2_static_dev_is_valid_and_disjoint_from_other_dev_splits() -> None:

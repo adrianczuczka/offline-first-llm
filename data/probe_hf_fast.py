@@ -28,6 +28,9 @@ DEFAULT_DEV_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets"
 DEFAULT_OOD_DEV_PATH = (
     Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_ood_dev.jsonl"
 )
+DEFAULT_STATIC_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v2_static_dev.jsonl"
+)
 DEFAULT_TEST_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_test.jsonl"
 
 _TEMPORAL_FILTER_RE = re.compile(
@@ -82,7 +85,7 @@ def _norm(text: str) -> str:
 
 def _load_eval_blocklist() -> tuple[set[str], list[set[str]]]:
     eval_items: list[dict[str, Any]] = []
-    for path in (DEFAULT_DEV_PATH, DEFAULT_OOD_DEV_PATH, DEFAULT_TEST_PATH):
+    for path in (DEFAULT_DEV_PATH, DEFAULT_OOD_DEV_PATH, DEFAULT_STATIC_DEV_PATH, DEFAULT_TEST_PATH):
         if path.exists():
             eval_items.extend(load_benchmark(path))
     exact = {_norm(str(item.get("prompt", ""))) for item in eval_items}

@@ -166,8 +166,12 @@ def mine_high_confidence_wrong_traces(
     high_conf_wrong = 0
 
     for row in traces:
-        is_correct = bool(row.get("correct", False))
-        max_ent = row.get("max_token_entropy")
+        is_correct = bool(row["passed"]) if "passed" in row else bool(row.get("correct", False))
+        max_ent = (
+            row.get("max_entropy")
+            if row.get("max_entropy") is not None
+            else row.get("max_token_entropy")
+        )
         ent_val = float(max_ent) if isinstance(max_ent, (int, float)) else None
 
         if not is_correct:

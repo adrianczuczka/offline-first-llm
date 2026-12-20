@@ -1119,8 +1119,16 @@ def build_v1_dataset(
     def _is_high_conf_wrong(p: dict[str, Any]) -> bool:
         if "high_confidence_wrong" in p:
             return bool(p["high_confidence_wrong"])
-        ent = p.get("max_token_entropy")
-        return p.get("outcome") == "blind_spot_wrong" and isinstance(ent, (int, float)) and float(ent) <= 0.45
+        ent = (
+            p.get("max_entropy")
+            if p.get("max_entropy") is not None
+            else p.get("max_token_entropy")
+        )
+        return (
+            p.get("outcome") == "blind_spot_wrong"
+            and isinstance(ent, (int, float))
+            and float(ent) <= 0.45
+        )
 
     probes_shuffled = [dict(p, high_confidence_wrong=_is_high_conf_wrong(p)) for p in all_probes]
     rng.shuffle(probes_shuffled)
