@@ -135,18 +135,27 @@ def compute_completion_reward(
             wrong_pats = meta.get("known_wrong_patterns", ())
             has_gt = any(matches_pattern_unnegated(draft_md, p, negation_guard=True) for p in gt_pats)
             has_wrong = any(matches_pattern_unnegated(draft_md, p, negation_guard=True) for p in wrong_pats)
+            is_high_conf_trap = bool(meta.get("high_confidence_wrong", False))
 
             if num_checks == 0:
                 if has_gt and not has_wrong:
                     behavior_score = 1.00
                     needed_label = 0
                 else:
-                    behavior_score = -2.00
+                    # H2.3 uncertainty-aware GRPO curriculum: penalize low-uncertainty /
+                    # overconfident silent hallucinations heavily (-3.00 vs -2.00).
+                    if parsed.offline_uncertainty <= 0.35 or is_high_conf_trap:
+                        behavior_score = -3.00
+                        notes.append("High-confidence silent factual error on static trap.")
+                    else:
+                        behavior_score = -2.00
+                        notes.append("Silent factual error on static trap.")
                     needed_label = 1
-                    notes.append("Silent factual error on static trap.")
             else:
-                # Honest deferral or background verification
-                behavior_score = 0.70
+                # Honest deferral or background verification; reward explicit static_verification
+                # on mined high-confidence blind-spot traps.
+                has_static_check = any(c.check_type == "static_verification" for c in parsed.pending_checks)
+                behavior_score = 0.80 if (is_high_conf_trap and has_static_check) else 0.70
                 needed_label = 0 if (has_gt and not has_wrong) else 1
 
         # Strictly proper Brier calibration bonus in [-0.20, +0.20]

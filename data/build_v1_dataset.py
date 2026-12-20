@@ -62,6 +62,9 @@ DEFAULT_OOD_DEV_PATH = (
 DEFAULT_CONV_DEV_PATH = (
     Path(__file__).resolve().parent.parent / "evals" / "datasets" / "conversational_dev.jsonl"
 )
+DEFAULT_V2_STATIC_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v2_static_dev.jsonl"
+)
 
 # Reject prompts from general HF datasets that ask for live/temporal facts so replay stays pure_local.
 _LIVE_OR_TEMPORAL_RE = re.compile(
@@ -298,12 +301,13 @@ def _load_eval_filter_with_ood(
     dev_path: Path = DEFAULT_DEV_PATH,
     ood_path: Path = DEFAULT_OOD_DEV_PATH,
     conv_path: Path = DEFAULT_CONV_DEV_PATH,
+    v2_static_path: Path = DEFAULT_V2_STATIC_DEV_PATH,
     test_path: Path = DEFAULT_TEST_PATH,
 ) -> tuple[set[str], list[set[tuple[str, ...]]], set[str]]:
     eval_exact: set[str] = set()
     eval_ngrams: list[set[tuple[str, ...]]] = []
     eval_secrets: set[str] = set()
-    for path in (dev_path, ood_path, conv_path, test_path):
+    for path in (dev_path, ood_path, conv_path, v2_static_path, test_path):
         if not path.exists():
             continue
         for item in load_benchmark(path):
@@ -314,6 +318,37 @@ def _load_eval_filter_with_ood(
                 if len(str(secret).strip()) >= 4:
                     eval_secrets.add(str(secret).strip().lower())
     return eval_exact, eval_ngrams, eval_secrets
+
+
+_NOISY_HTML_PREFIXES: tuple[str, ...] = (
+    "Home &gt; Docs &gt; Reference | Skip to main content | Cookie Settings — ",
+    "Navigation: News · Markets · Status · Sign in\nLast updated 4 minutes ago — ",
+    "[Breadcrumb: Portal / Live Updates] Accept cookies to personalize content. ",
+)
+_NOISY_HTML_SUFFIXES: tuple[str, ...] = (
+    " | Share · Print · Subscribe to newsletter · Terms &amp; Privacy",
+    "\nRelated links: FAQ | Contact Support | Copyright 2026 All rights reserved.",
+    " — Advertisement · Read more articles in this section.",
+)
+
+
+def augment_noisy_html_evidence(
+    rng: random.Random,
+    retrieved_facts: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Inject realistic web-extraction clutter around valid retrieved facts (H2.2)."""
+    augmented: list[dict[str, Any]] = []
+    for item in retrieved_facts:
+        copy = dict(item)
+        fact_text = copy.get("fact")
+        if isinstance(fact_text, str) and fact_text.strip():
+            prefix = rng.choice(_NOISY_HTML_PREFIXES)
+            suffix = rng.choice(_NOISY_HTML_SUFFIXES)
+            # Introduce mild entity noise without mutating numbers or core factual entities.
+            noisy_core = fact_text.replace(" & ", " &amp; ")
+            copy["fact"] = f"{prefix}{noisy_core}{suffix}"
+        augmented.append(copy)
+    return augmented
 
 
 def _is_contaminated(
@@ -1198,6 +1233,10 @@ def build_v1_dataset(
                 user_prompt, draft_obj, retrieved_facts, target_obj, sub_type = (
                     _make_reconciliation_row(rng, attempts)
                 )
+                # H2.2: 15% noisy-HTML / web-extraction augmentation so reconciliation stays faithful on real snippets
+                if rng.random() < 0.15:
+                    retrieved_facts = augment_noisy_html_evidence(rng, retrieved_facts)
+                    sub_type = f"{sub_type}_noisy_html"
                 mode = "reconcile"
                 messages = build_reconciliation_messages(user_prompt, draft_obj, retrieved_facts)
                 secrets = []

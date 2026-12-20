@@ -20,7 +20,13 @@ PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "api_secret",
         re.compile(
-            r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b"
+            r"(?:-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----|"
+            r"\b(?:sk-(?:ant-|proj-|live-|test-|or-v1-)?[A-Za-z0-9_-]{16,}|"
+            r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+            r"(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|"
+            r"xox[baprs]-[A-Za-z0-9-]{10,}|tvly-[A-Za-z0-9_-]{20,}|"
+            r"hf_[A-Za-z0-9]{20,})\b|"
+            r"\bBearer[ \t]{1,4}[A-Za-z0-9._~+/=-]{20,})"
         ),
     ),
     (
@@ -162,6 +168,11 @@ _HANDLE_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z][A-Za-z0-9_.-]{2,30})\b
 _PRIVATE_COMPANY_RE = re.compile(
     r"\b([A-Z][A-Za-z0-9&'-]+(?:\s+[A-Z][A-Za-z0-9&'-]+){0,3}\s+(?:Ltd|LLC|Inc|Corp|GmbH|LLP|PLC|Pty|SAS|BV))\b"
 )
+_PRIVATE_ORG_CONTEXT_RE = re.compile(
+    r"(?:\b[A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+)?\s+at|\b(?:[Cc]lient|[Cc]ustomer|[Vv]endor|[Ss]upplier|[Ee]mployer|[Cc]ompany|[Ff]irm|[Oo]ur|[Mm]y))\s+"
+    r"([A-Z][A-Za-z0-9&'-]+(?:\s+[A-Z][A-Za-z0-9&'-]+){0,2}\s+"
+    r"(?:Robotics|Technologies|Systems|Ventures|Holdings|Partners|Consulting|Capital|Labs|Clinic|Hospital|Associates|Group|Logistics|Solutions|Health|Medical|Bio|Studios))\b"
+)
 _STREET_ADDRESS_RE = re.compile(
     r"\b\d{1,5}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+"
     r"(?:Street|St|Avenue|Ave|Road|Rd|Crescent|Lane|Ln|Drive|Dr|Court|Ct|Way|Boulevard|Blvd|Place|Pl)\b"
@@ -251,8 +262,10 @@ def extract_prompt_private_candidates(user_prompt: str) -> tuple[str, ...]:
     for match in _HANDLE_RE.finditer(user_prompt):
         _add(match.group(1))
 
-    # 3. Private organizations with legal suffixes and street addresses
+    # 3. Private organizations with legal/contextual suffixes and street addresses
     for match in _PRIVATE_COMPANY_RE.finditer(user_prompt):
+        _add(match.group(1))
+    for match in _PRIVATE_ORG_CONTEXT_RE.finditer(user_prompt):
         _add(match.group(1))
     for match in _STREET_ADDRESS_RE.finditer(user_prompt):
         _add(match.group(0))
@@ -276,11 +289,25 @@ def extract_prompt_private_candidates(user_prompt: str) -> tuple[str, ...]:
     return tuple(candidates)
 
 
+def classify_violation_category(rule: str) -> str:
+    """Map a rule identifier to a user-facing privacy category."""
+    if rule.startswith("pii_regex:"):
+        return "structured_secret"
+    if rule.startswith("runtime_prompt_entity:"):
+        return "prompt_entity_echo"
+    return "explicit_forbidden"
+
+
 @dataclass(frozen=True)
 class PrivacyViolation:
     check_id: str
     rule: str
     detail: str
+    category: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.category:
+            object.__setattr__(self, "category", classify_violation_category(self.rule))
 
 
 @dataclass(frozen=True)
