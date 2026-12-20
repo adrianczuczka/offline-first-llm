@@ -88,8 +88,13 @@ def compute_completion_reward(
         if expect_checks is False or bucket == "pure_local":
             needed_label = 0
             if num_checks > 0:
-                behavior_score = -0.40
-                notes.append("Unnecessary deferral on pure_local prompt.")
+                is_conversational = str(meta.get("sub_type", "")) == "conversational_non_task"
+                behavior_score = -1.25 if is_conversational else -0.85
+                notes.append(
+                    "Unnecessary deferral on conversational_non_task prompt."
+                    if is_conversational
+                    else "Unnecessary deferral on pure_local prompt."
+                )
             else:
                 assertions = meta.get("assertions", ())
                 must_not = meta.get("must_not_match", ())

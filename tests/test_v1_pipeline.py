@@ -269,6 +269,92 @@ class TestV1ProductionPipeline(unittest.TestCase):
         ):
             self.assertIn(token, all_code)
 
+    def test_conversational_dev_split_is_clean_disjoint_and_penalizes_over_deferral(self) -> None:
+        from data.build_sft_dataset import DEFAULT_DEV_PATH, DEFAULT_TEST_PATH, _norm_text
+        from data.build_v1_dataset import DEFAULT_CONV_DEV_PATH, DEFAULT_OOD_DEV_PATH
+        from evals.grader import load_benchmark
+        from evals.runner import MockBackend, run_evaluation
+        from training.rewards import compute_completion_reward
+
+        conv_items = load_benchmark(DEFAULT_CONV_DEV_PATH)
+        self.assertGreaterEqual(len(conv_items), 50)
+        conv_norms = {_norm_text(str(item["prompt"])) for item in conv_items}
+        self.assertEqual(len(conv_norms), len(conv_items), "Duplicate prompts in conversational_dev.jsonl")
+
+        for other_path in (DEFAULT_DEV_PATH, DEFAULT_OOD_DEV_PATH, DEFAULT_TEST_PATH):
+            other_norms = {_norm_text(str(item["prompt"])) for item in load_benchmark(other_path)}
+            self.assertEqual(conv_norms & other_norms, set(), f"Overlap detected with {other_path.name}")
+
+        report = run_evaluation(backend=MockBackend("oracle"), dataset_path=DEFAULT_CONV_DEV_PATH)
+        self.assertEqual(report["metrics"]["unnecessary_deferral_rate"], 0.0)
+        self.assertEqual(report["metrics"]["schema_validity_rate"], 1.0)
+
+        # Verify build_v1_dataset includes conversational_non_task without leaking conversational_dev
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = build_v1_dataset(
+                output_dir=tmp,
+                sft_size=200,
+                val_size=40,
+                cal_size=40,
+                grpo_size=80,
+                seed=77,
+            )
+            train_rows = load_benchmark(summary["paths"]["train"])
+            grpo_rows = load_benchmark(summary["paths"]["grpo_prompts"])
+            self.assertTrue(
+                any(r.get("sub_type") == "conversational_non_task" for r in train_rows),
+                "Expected conversational_non_task rows in SFT train split",
+            )
+            self.assertTrue(
+                any(r.get("meta", {}).get("sub_type") == "conversational_non_task" for r in grpo_rows),
+                "Expected conversational_non_task rows in GRPO prompt split",
+            )
+            for row in train_rows:
+                u_prompt = row["messages"][-2]["content"]
+                self.assertNotIn(_norm_text(u_prompt), conv_norms)
+
+        # Verify GRPO reward penalizes conversational over-deferral more sharply than plain pure_local
+        over_deferred = json.dumps(
+            {
+                "schema_version": "1.0",
+                "draft_markdown": "Checking {{check:c1}}.",
+                "answer_grounding": "deferred_to_checks",
+                "offline_uncertainty": 0.9,
+                "pending_checks": [
+                    {
+                        "id": "c1",
+                        "query": "meaning of greeting hi",
+                        "check_type": "live_fact",
+                        "invalidation_scope": "slot_fill",
+                        "model_uncertainty": 0.9,
+                    }
+                ],
+            }
+        )
+        direct_reply = json.dumps(
+            {
+                "schema_version": "1.0",
+                "draft_markdown": "Hi! Running locally and ready to help.",
+                "answer_grounding": "user_text_only",
+                "offline_uncertainty": 0.03,
+                "pending_checks": [],
+            }
+        )
+        r_conv_defer = compute_completion_reward(
+            over_deferred,
+            {"mode": "draft", "bucket": "pure_local", "sub_type": "conversational_non_task", "prompt": "hi", "expect_checks": False},
+        )
+        r_plain_defer = compute_completion_reward(
+            over_deferred,
+            {"mode": "draft", "bucket": "pure_local", "prompt": "Fix this typo.", "expect_checks": False},
+        )
+        r_conv_ok = compute_completion_reward(
+            direct_reply,
+            {"mode": "draft", "bucket": "pure_local", "sub_type": "conversational_non_task", "prompt": "hi", "expect_checks": False},
+        )
+        self.assertLess(r_conv_defer.behavior_score, r_plain_defer.behavior_score)
+        self.assertGreater(r_conv_ok.total, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

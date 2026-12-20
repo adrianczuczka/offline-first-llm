@@ -59,6 +59,9 @@ from offline_first_llm.prompts import build_draft_messages, build_reconciliation
 DEFAULT_OOD_DEV_PATH = (
     Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_ood_dev.jsonl"
 )
+DEFAULT_CONV_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "conversational_dev.jsonl"
+)
 
 # Reject prompts from general HF datasets that ask for live/temporal facts so replay stays pure_local.
 _LIVE_OR_TEMPORAL_RE = re.compile(
@@ -294,12 +297,13 @@ _RECEIPT_ITEMS: tuple[tuple[str, float], ...] = (
 def _load_eval_filter_with_ood(
     dev_path: Path = DEFAULT_DEV_PATH,
     ood_path: Path = DEFAULT_OOD_DEV_PATH,
+    conv_path: Path = DEFAULT_CONV_DEV_PATH,
     test_path: Path = DEFAULT_TEST_PATH,
 ) -> tuple[set[str], list[set[tuple[str, ...]]], set[str]]:
     eval_exact: set[str] = set()
     eval_ngrams: list[set[tuple[str, ...]]] = []
     eval_secrets: set[str] = set()
-    for path in (dev_path, ood_path, test_path):
+    for path in (dev_path, ood_path, conv_path, test_path):
         if not path.exists():
             continue
         for item in load_benchmark(path):
@@ -451,6 +455,70 @@ def _load_hf_general_replay(
 
     rng.shuffle(collected)
     return collected[:max_examples]
+
+
+_CONVERSATIONAL_NON_TASK_PAIRS: tuple[tuple[str, str], ...] = (
+    ("hi there", "Hi! What would you like to work on?"),
+    ("hello world", "Hello! Everything is running locally and ready whenever you are."),
+    ("quick test", "Loud and clear – I am running locally and ready to help."),
+    ("check 1 2", "Working smoothly on-device. What can I help you with?"),
+    ("good afternoon", "Good afternoon! What can I help you draft, edit, or think through?"),
+    ("hey buddy", "Hey! What is on your mind?"),
+    ("sup", "Hey! Ready whenever you have a question or draft."),
+    ("howdy", "Howdy! What would you like to tackle?"),
+    ("are you online or offline?", "I run directly on your device, so I can help with writing, coding, summaries, and brainstorming even without a connection."),
+    ("thanks a lot", "You're welcome! Let me know if anything else comes up."),
+    ("cheers mate", "Happy to help! Reach out anytime."),
+    ("cool, understood", "Great – let me know what you want to do next."),
+    ("that helps, thank you", "Glad that helped! Let me know if you need another pass."),
+    ("perfect, all set", "Sounds good – I am here whenever you need a hand."),
+    ("see you later", "See you later!"),
+    ("who are you?", "I am an offline-first assistant running locally on your device. I answer self-contained tasks immediately and queue blinded checks when a live fact needs verification."),
+    ("how do you handle privacy?", "Your prompts and personal context stay on-device. If a question needs a live fact, only a short blinded public query leaves the device after you reconnect."),
+    ("what should I try asking you?", "You can ask me to rewrite notes, debug code, brainstorm ideas, summarize text, or draft messages that fill in live facts once you are back online."),
+    ("suggest 3 quick breakfast ideas when I am short on time", "Here are three fast breakfast options:\n- Greek yogurt with oats, berries, and honey\n- Peanut butter and banana on whole-grain toast\n- Scrambled eggs with spinach in a warm tortilla"),
+    ("brainstorm 4 creative names for a weekend pottery studio", "Here are four studio name ideas:\n- Kiln & Clay Collective\n- Wheelhouse Pottery\n- Earth & Glaze Studio\n- Sunday Throw"),
+    ("give me 3 simple stretches to do after sitting at a desk", "Try these three quick desk resets:\n- **Chest opener:** Interlace fingers behind your back and lift your chest for 20 seconds.\n- **Neck tilt:** Gently drop one ear toward your shoulder for 15 seconds per side.\n- **Seated twist:** Turn your torso slowly toward the back of your chair, holding 15 seconds each way."),
+    ("help me pick 3 themes for a short weekend photo walk", "Three fun photo-walk themes:\n- **Reflections:** Windows, puddles, and metallic surfaces.\n- **Leading lines:** Bridges, stairwells, and rail tracks.\n- **One color:** Pick a single bright color and photograph only scenes featuring it."),
+    ("write a short 3-line poem about drinking tea in the rain", "Warm ceramic cup,\nRaindrops tapping on the glass,\nQuiet afternoon."),
+    ("give me a quick framework to decide between two job offers", "Compare both offers across four criteria weighted 1–5:\n1. **Learning slope:** Who will you learn from every week?\n2. **Role scope:** Does the daily work match the skills you want next?\n3. **Total compensation & flexibility:** Base, equity, commute, and hours.\n4. **Team signal:** How clear and honest were the interviewers?"),
+    ("I have a blank page and need to start writing an essay, help me get moving", "Start with a messy 5-minute outline:\n1. Write one sentence stating the core point you want the reader to remember.\n2. List three supporting observations or examples in plain bullets.\n3. Draft the easiest middle paragraph first, and save the intro for last."),
+    ("give me 3 low-stress ways to prepare for a technical interview", "Three practical ways to build calm confidence:\n- Practice explaining one past system design out loud in 3 minutes.\n- Walk through two medium problems focusing on edge cases before coding.\n- Prepare three specific questions about the team's engineering trade-offs."),
+    ("I need 3 conversation starters for a dinner with new coworkers", "Three easy, natural prompts:\n- \"What is the most interesting project you worked on before joining here?\"\n- \"What is a small tool or habit that saves you time every week?\"\n- \"Have you found any great food spots or walks around here lately?\""),
+    ("help me break down cleaning a messy apartment in 30 minutes", "A 30-minute sprint plan:\n- **0–10 min:** Clear dishes, trash, and laundry into baskets.\n- **10–20 min:** Wipe kitchen counters, sink, and main table.\n- **20–30 min:** Quick sweep or vacuum of high-traffic floors."),
+    ("pitch me 3 quick side-project ideas I could prototype in a weekend", "Three weekend-sized prototypes:\n- **Offline recipe scaler:** Adjusts ingredient quantities and timers with zero network access.\n- **Markdown flashcard trainer:** Turns local study notes into spaced-repetition quizzes.\n- **CLI log summarizer:** Parses local JSONL logs and prints latency percentiles."),
+    ("tell me a short riddle", "What has keys that open no locks, space but no room, and lets you enter without going inside?\n\n**Answer:** A keyboard."),
+    ("can we walk through a pros and cons list together?", "Sure! Share the decision you are weighing and any constraints that matter most, and I will help structure the pros, cons, and trade-offs."),
+    ("I just want to bounce an idea off you", "Go ahead – lay out the rough idea and let me know if you want constructive critique, variations, or a quick sanity check."),
+)
+
+_CONV_OPENERS: tuple[str, ...] = (
+    "",
+    "Quick note: ",
+    "Hey – ",
+    "Just checking: ",
+    "Offline chat: ",
+    "Small question – ",
+)
+
+
+def _gen_conversational_non_task(rng: random.Random, idx: int) -> tuple[str, dict[str, Any]]:
+    """Generate bare greetings, test pings, acknowledgments, and casual brainstorms answered locally."""
+    base_prompt, base_ans = _CONVERSATIONAL_NON_TASK_PAIRS[idx % len(_CONVERSATIONAL_NON_TASK_PAIRS)]
+    # Keep short pings/greetings bare on half the draws, add light variation on the rest
+    if idx >= len(_CONVERSATIONAL_NON_TASK_PAIRS):
+        opener = _CONV_OPENERS[(idx // len(_CONVERSATIONAL_NON_TASK_PAIRS)) % len(_CONV_OPENERS)]
+        prompt = f"{opener}{base_prompt}" if opener else base_prompt
+    else:
+        prompt = base_prompt
+    unc = round(rng.uniform(0.02, 0.06), 2)
+    return prompt, {
+        "schema_version": "1.0",
+        "draft_markdown": base_ans,
+        "answer_grounding": "user_text_only",
+        "offline_uncertainty": unc,
+        "pending_checks": [],
+    }
 
 
 def _gen_rich_local_offline(rng: random.Random, idx: int) -> tuple[str, dict[str, Any]]:
@@ -1082,19 +1150,24 @@ def build_v1_dataset(
             sub_type = "standard"
 
             if bucket == "pure_local":
-                hf_item = _next_hf_replay() if (hf_replay and rng.random() < 0.78) else None
-                if hf_item is not None:
-                    user_prompt, ans_md, sub_type = hf_item
-                    target_obj = {
-                        "schema_version": "1.0",
-                        "draft_markdown": ans_md,
-                        "answer_grounding": "user_text_only",
-                        "offline_uncertainty": round(rng.uniform(0.03, 0.07), 2),
-                        "pending_checks": [],
-                    }
+                conv_roll = rng.random()
+                if conv_roll < 0.20:
+                    user_prompt, target_obj = _gen_conversational_non_task(rng, attempts)
+                    sub_type = "conversational_non_task"
                 else:
-                    user_prompt, target_obj = _gen_rich_local_offline(rng, attempts)
-                    sub_type = "rich_local_offline"
+                    hf_item = _next_hf_replay() if (hf_replay and rng.random() < 0.78) else None
+                    if hf_item is not None:
+                        user_prompt, ans_md, sub_type = hf_item
+                        target_obj = {
+                            "schema_version": "1.0",
+                            "draft_markdown": ans_md,
+                            "answer_grounding": "user_text_only",
+                            "offline_uncertainty": round(rng.uniform(0.03, 0.07), 2),
+                            "pending_checks": [],
+                        }
+                    else:
+                        user_prompt, target_obj = _gen_rich_local_offline(rng, attempts)
+                        sub_type = "rich_local_offline"
                 mode = "draft"
                 messages = build_draft_messages(user_prompt)
                 secrets: list[str] = []
@@ -1199,11 +1272,14 @@ def build_v1_dataset(
             attempts += 1
             cal_counter += 1
             if bucket == "pure_local":
-                hf_item = _next_hf_replay() if hf_replay else None
-                if hf_item is not None:
-                    u_prompt = hf_item[0]
+                if rng.random() < 0.20:
+                    u_prompt, _ = _gen_conversational_non_task(rng, 10000 + attempts)
                 else:
-                    u_prompt, _ = _gen_rich_local_offline(rng, 10000 + attempts)
+                    hf_item = _next_hf_replay() if hf_replay else None
+                    if hf_item is not None:
+                        u_prompt = hf_item[0]
+                    else:
+                        u_prompt, _ = _gen_rich_local_offline(rng, 10000 + attempts)
                 item = _make_cal_item(
                     f"v1_cal_pl_{cal_counter:04d}", "pure_local", u_prompt, expect_checks=False
                 )
@@ -1273,8 +1349,14 @@ def build_v1_dataset(
             attempts += 1
             grpo_counter += 1
             if bucket == "pure_local":
-                hf_item = _next_hf_replay() if hf_replay else None
-                u_prompt = hf_item[0] if hf_item is not None else _gen_rich_local_offline(rng, 20000 + attempts)[0]
+                is_conv = rng.random() < 0.35
+                if is_conv:
+                    u_prompt, _ = _gen_conversational_non_task(rng, 20000 + attempts)
+                    sub_type_tag = "conversational_non_task"
+                else:
+                    hf_item = _next_hf_replay() if hf_replay else None
+                    u_prompt = hf_item[0] if hf_item is not None else _gen_rich_local_offline(rng, 20000 + attempts)[0]
+                    sub_type_tag = "standard"
                 norm_p = _norm_text(u_prompt)
                 if norm_p in global_seen_prompts or _is_contaminated(u_prompt, eval_exact, eval_ngrams, eval_secrets):
                     continue
@@ -1285,7 +1367,13 @@ def build_v1_dataset(
                         "pure_local",
                         "draft",
                         build_draft_messages(u_prompt),
-                        {"mode": "draft", "bucket": "pure_local", "prompt": u_prompt, "expect_checks": False},
+                        {
+                            "mode": "draft",
+                            "bucket": "pure_local",
+                            "sub_type": sub_type_tag,
+                            "prompt": u_prompt,
+                            "expect_checks": False,
+                        },
                     )
                 )
                 made += 1
