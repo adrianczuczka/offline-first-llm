@@ -225,6 +225,54 @@ class TestCompanionCalibrator(unittest.TestCase):
             self.assertEqual(decision.action, "accept_offline")
             self.assertLess(decision.latency_ms, 5.0)
 
+    def test_dual_branch_no_entropy_fallback_avoids_collapse_and_roundtrips(self) -> None:
+        rows, labels, raw_probs = self._build_miscalibrated_dataset()
+        cv = evaluate_calibrator_cv(rows, labels, raw_probs, k_folds=5, seed=7)
+        calibrator: CalibratedUncertaintyScorer = cv["calibrator"]
+        self.assertIsNotNone(calibrator.fallback_no_entropy)
+
+        deferred_draft = OfflineDraftResponse(
+            schema_version="1.0",
+            draft_markdown="Current ECB rate is {{check:c1}}.",
+            answer_grounding="deferred_to_checks",
+            offline_uncertainty=0.88,
+            pending_checks=(
+                PendingCheck(
+                    id="c1",
+                    query="current ECB deposit rate",
+                    check_type="live_fact",
+                    invalidation_scope="slot_fill",
+                    model_uncertainty=0.88,
+                ),
+            ),
+        )
+        local_draft = OfflineDraftResponse(
+            schema_version="1.0",
+            draft_markdown="Fixed typo.",
+            answer_grounding="user_text_only",
+            offline_uncertainty=0.04,
+            pending_checks=(),
+        )
+
+        # Missing entropy (e.g. LiteRT-LM) must route to fallback_no_entropy cleanly
+        dec_def = calibrator.score_draft(deferred_draft, user_prompt="What is today's ECB rate?", uncertainty=None)
+        dec_loc = calibrator.score_draft(local_draft, user_prompt="Fix this typo.", uncertainty=None)
+        self.assertGreater(dec_def.calibrated_probability, 0.70)
+        self.assertLess(dec_loc.calibrated_probability, 0.30)
+        self.assertEqual(dec_def.action, "defer_to_checks")
+        self.assertEqual(dec_loc.action, "accept_offline")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dual_branch_cal.json"
+            calibrator.save_json(path)
+            reloaded = CalibratedUncertaintyScorer.from_json(path)
+            self.assertIsNotNone(reloaded.fallback_no_entropy)
+            self.assertAlmostEqual(
+                dec_def.calibrated_probability,
+                reloaded.score_draft(deferred_draft, user_prompt="What is today's ECB rate?", uncertainty=None).calibrated_probability,
+                places=12,
+            )
+
 
 class TestHardenedPrivacyGate(unittest.TestCase):
     def test_blocks_github_pat_jwt_uuid_and_uk_postcode(self) -> None:

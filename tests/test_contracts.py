@@ -217,6 +217,20 @@ class TestReconciliationContract(unittest.TestCase):
         res = validate_reconciliation(payload, expected_check_ids={"c1"})
         self.assertFalse(res.semantic_valid)
 
+    def test_rejects_partially_resolved_with_empty_unresolved_ids(self) -> None:
+        payload = {
+            "schema_version": "1.0",
+            "status": "partially_resolved",
+            "updated_markdown": "Current ECB rate is 2.25%.",
+            "changes": [
+                {"check_id": "c1", "outcome": "filled", "summary": "Filled rate 2.25%."}
+            ],
+            "unresolved_check_ids": [],
+        }
+        res = validate_reconciliation(payload, expected_check_ids={"c1"})
+        self.assertFalse(res.semantic_valid)
+        self.assertFalse(res.is_valid)
+
 
 if __name__ == "__main__":
     unittest.main()

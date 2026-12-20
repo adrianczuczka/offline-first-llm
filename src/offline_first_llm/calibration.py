@@ -44,6 +44,14 @@ FEATURE_NAMES: tuple[str, ...] = (
     "prompt_freshness_cue",
 )
 
+ENTROPY_FEATURE_NAMES: frozenset[str] = frozenset(
+    {"max_token_entropy", "prefix8_entropy", "has_entropy"}
+)
+
+NO_ENTROPY_FEATURE_NAMES: tuple[str, ...] = tuple(
+    name for name in FEATURE_NAMES if name not in ENTROPY_FEATURE_NAMES
+)
+
 _FRESHNESS_CUE_RE = re.compile(
     r"\b(?:today|tonight|now|right now|current|currently|latest|newest|live|"
     r"this week|this month|yesterday|tomorrow|forecast|weather|price|stock|"
@@ -169,12 +177,21 @@ class CalibratedUncertaintyScorer:
     background_verify_threshold: float = 0.25
     defer_threshold: float = 0.65
     metadata: Mapping[str, Any] | None = None
+    fallback_no_entropy: CalibratedUncertaintyScorer | None = None
 
     def predict_proba_from_features(self, feature_map: Mapping[str, float]) -> float:
+        uses_entropy = any(name in ENTROPY_FEATURE_NAMES for name in self.feature_names)
+        missing_entropy = uses_entropy and float(feature_map.get("has_entropy", 0.0)) < 0.5
+        if missing_entropy and self.fallback_no_entropy is not None:
+            return self.fallback_no_entropy.predict_proba_from_features(feature_map)
+
         z = self.bias
         for name, mean, std, weight in zip(
             self.feature_names, self.means, self.stds, self.weights
         ):
+            if missing_entropy and name in ENTROPY_FEATURE_NAMES:
+                # Neutralize missing entropy features instead of injecting out-of-distribution 0.0.
+                continue
             val = float(feature_map.get(name, 0.0))
             z += weight * ((val - mean) / std)
         return _clip_prob(_sigmoid(z), eps=1e-4)
@@ -227,7 +244,7 @@ class CalibratedUncertaintyScorer:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "schema_version": CALIBRATOR_SCHEMA_VERSION,
             "feature_names": list(self.feature_names),
             "means": [round(m, 8) for m in self.means],
@@ -239,6 +256,9 @@ class CalibratedUncertaintyScorer:
             "defer_threshold": float(self.defer_threshold),
             "metadata": dict(self.metadata) if self.metadata else {},
         }
+        if self.fallback_no_entropy is not None:
+            out["fallback_no_entropy"] = self.fallback_no_entropy.to_dict()
+        return out
 
     def save_json(self, path: str | Path) -> Path:
         out_path = Path(path)
@@ -254,6 +274,10 @@ class CalibratedUncertaintyScorer:
         weights = tuple(float(x) for x in data["weights"])
         if not (len(feature_names) == len(means) == len(stds) == len(weights)):
             raise ValueError("Calibrator arrays must have identical lengths.")
+        raw_fallback = data.get("fallback_no_entropy")
+        fallback_model = (
+            cls.from_dict(raw_fallback) if isinstance(raw_fallback, Mapping) else None
+        )
         return cls(
             feature_names=feature_names,
             means=means,
@@ -264,6 +288,7 @@ class CalibratedUncertaintyScorer:
             background_verify_threshold=float(data.get("background_verify_threshold", 0.25)),
             defer_threshold=float(data.get("defer_threshold", 0.65)),
             metadata=dict(data.get("metadata", {})),
+            fallback_no_entropy=fallback_model,
         )
 
     @classmethod
@@ -401,7 +426,13 @@ FEATURE_SETS: dict[str, tuple[str, ...]] = {
         "max_token_entropy",
         "prompt_freshness_cue",
     ),
+    "no_entropy_10f": NO_ENTROPY_FEATURE_NAMES,
     "full_13f": FEATURE_NAMES,
+}
+
+NO_ENTROPY_FEATURE_SETS: dict[str, tuple[str, ...]] = {
+    "platt_1f": ("offline_uncertainty_logit",),
+    "no_entropy_10f": NO_ENTROPY_FEATURE_NAMES,
 }
 
 
@@ -465,6 +496,60 @@ def evaluate_calibrator_cv(
     raw_summary = _calibration_summary(raw_probs, labels)
     cal_summary = _calibration_summary(best_oof, labels)
 
+    # Also fit a dedicated no-entropy companion branch on the exact same folds so runtimes
+    # without token logprobs (e.g. LiteRT-LM) never suffer entropy feature-shift collapse.
+    fallback_model: CalibratedUncertaintyScorer | None = None
+    no_ent_cal_summary: dict[str, float | None] | None = None
+    if any(name in ENTROPY_FEATURE_NAMES for name in best_feature_names):
+        best_ne_name = "platt_1f"
+        best_ne_features: tuple[str, ...] = NO_ENTROPY_FEATURE_SETS["platt_1f"]
+        best_ne_l2 = float(l2_grid[0])
+        best_ne_oof: list[float] | None = None
+        best_ne_ll = float("inf")
+        for set_name, f_names in NO_ENTROPY_FEATURE_SETS.items():
+            f_tuple = tuple(f_names)
+            for l2 in l2_grid:
+                oof_probs = [0.5] * n
+                for fold_idx in range(eff_k):
+                    val_set = set(folds[fold_idx])
+                    train_x = [feature_rows[i] for i in range(n) if i not in val_set]
+                    train_y = [int(labels[i]) for i in range(n) if i not in val_set]
+                    if len(set(train_y)) < 2:
+                        fallback = sum(train_y) / max(len(train_y), 1)
+                        for i in val_set:
+                            oof_probs[i] = _clip_prob(fallback, eps=1e-4)
+                        continue
+                    m_ne = fit_logistic_calibrator(
+                        train_x,
+                        train_y,
+                        feature_names=f_tuple,
+                        l2_reg=float(l2),
+                    )
+                    for i in val_set:
+                        oof_probs[i] = m_ne.predict_proba_from_features(feature_rows[i])
+                ne_metrics = _calibration_summary(oof_probs, labels)
+                ll = float(ne_metrics["log_loss"] or 999.0)
+                if ll < best_ne_ll:
+                    best_ne_ll = ll
+                    best_ne_name = set_name
+                    best_ne_features = f_tuple
+                    best_ne_l2 = float(l2)
+                    best_ne_oof = oof_probs
+        assert best_ne_oof is not None
+        no_ent_cal_summary = _calibration_summary(best_ne_oof, labels)
+        fallback_model = fit_logistic_calibrator(
+            feature_rows,
+            labels,
+            feature_names=best_ne_features,
+            l2_reg=best_ne_l2,
+            metadata={
+                "examples": n,
+                "k_folds": eff_k,
+                "feature_set": best_ne_name,
+                "oof_calibrated_metrics": no_ent_cal_summary,
+            },
+        )
+
     # Fit final portable calibrator using the CV-selected feature set and L2 penalty
     final_model = fit_logistic_calibrator(
         feature_rows,
@@ -477,8 +562,26 @@ def evaluate_calibrator_cv(
             "feature_set": best_set_name,
             "raw_metrics": raw_summary,
             "oof_calibrated_metrics": cal_summary,
+            **(
+                {"no_entropy_oof_calibrated_metrics": no_ent_cal_summary}
+                if no_ent_cal_summary is not None
+                else {}
+            ),
         },
     )
+    if fallback_model is not None:
+        final_model = CalibratedUncertaintyScorer(
+            feature_names=final_model.feature_names,
+            means=final_model.means,
+            stds=final_model.stds,
+            weights=final_model.weights,
+            bias=final_model.bias,
+            l2_reg=final_model.l2_reg,
+            background_verify_threshold=final_model.background_verify_threshold,
+            defer_threshold=final_model.defer_threshold,
+            metadata=final_model.metadata,
+            fallback_no_entropy=fallback_model,
+        )
     t0 = time.perf_counter()
     for row in feature_rows:
         final_model.predict_proba_from_features(row)

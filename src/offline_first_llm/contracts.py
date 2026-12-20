@@ -499,6 +499,10 @@ def validate_reconciliation(
         semantic_errors.append(
             f"status must be 'partially_resolved' when unresolved_check_ids is non-empty, got {status!r}."
         )
+    if not unresolved_set and status == "partially_resolved":
+        semantic_errors.append(
+            "status 'partially_resolved' requires at least one entry in unresolved_check_ids."
+        )
 
     if expected_check_ids is not None:
         covered = change_id_set | unresolved_set
