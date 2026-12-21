@@ -284,6 +284,70 @@ SLOT_FILL_FACTS: tuple[tuple[str, str, str, str], ...] = (
     ("FTSE 100 closing level", "FTSE 100 index today closing level", "8,492.30 points", "https://www.londonstockexchange.com/"),
 )
 
+# Pre-cutoff baselines for version_or_api scenarios so offline drafts stay useful
+# ("As of my offline knowledge...") and reconcile cleanly into "Checked online: ...".
+VERSION_OFFLINE_BASELINES: dict[str, tuple[str, str, str]] = {
+    # slot_label -> (offline_baseline, live_reconciled_version, official_url)
+    "latest stable Django version": ("Django 5.1", "Django 5.2.3", "https://pypi.org/project/Django/"),
+    "latest stable Pydantic version": ("Pydantic 2.9", "Pydantic 2.11.4", "https://pypi.org/project/pydantic/"),
+    "latest SQLAlchemy version": ("SQLAlchemy 2.0.35", "SQLAlchemy 2.0.41", "https://pypi.org/project/SQLAlchemy/"),
+    "latest Ruff version": ("Ruff 0.7", "Ruff 0.11.8", "https://pypi.org/project/ruff/"),
+    "latest Vue.js version": ("Vue 3.5", "Vue 3.5.14", "https://www.npmjs.com/package/vue"),
+    "latest Svelte version": ("Svelte 5.0", "Svelte 5.28.1", "https://www.npmjs.com/package/svelte"),
+    "latest Flutter version": ("Flutter 3.24", "Flutter 3.32.1", "https://docs.flutter.dev/release/release-notes"),
+    "latest Terraform version": ("Terraform 1.9", "Terraform 1.12.2", "https://developer.hashicorp.com/terraform"),
+    "latest Redis version": ("Redis 7.4", "Redis 8.0.2", "https://redis.io/downloads/"),
+    "latest SQLite version": ("SQLite 3.47", "SQLite 3.49.2", "https://www.sqlite.org/changes.html"),
+    "latest stable Go version": ("Go 1.23", "Go 1.24.3", "https://go.dev/doc/devel/release"),
+    "latest stable TypeScript version": ("TypeScript 5.7", "TypeScript 5.8.3", "https://www.npmjs.com/package/typescript"),
+    "latest stable Kubernetes version": ("Kubernetes 1.31", "Kubernetes 1.33.0", "https://kubernetes.io/releases/"),
+    "latest stable FastAPI version": ("FastAPI 0.115", "FastAPI 0.115.12", "https://pypi.org/project/fastapi/"),
+    "latest stable DuckDB version": ("DuckDB 1.1", "DuckDB 1.2.2", "https://duckdb.org/docs/"),
+    "latest stable Swift version": ("Swift 6.0", "Swift 6.1.1", "https://www.swift.org/download/"),
+}
+
+# Off-topic / generic snippets returned with status="ok" that do NOT contain the
+# requested version or live figure, teaching the model to keep checks unresolved
+# instead of fabricating placeholder words.
+IRRELEVANT_OK_SNIPPETS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "latest stable Django version",
+        "latest stable Django release version PyPI",
+        "Django is a free and open-source Python-based web framework first released in 2005 and maintained by the Django Software Foundation.",
+        "https://en.wikipedia.org/wiki/Django_(web_framework)",
+    ),
+    (
+        "latest Flutter version",
+        "latest stable Flutter SDK release version",
+        "Flutter is an open-source UI software development kit created by Google for building cross-platform applications from a single codebase.",
+        "https://en.wikipedia.org/wiki/Flutter_(software)",
+    ),
+    (
+        "latest Terraform version",
+        "latest stable HashiCorp Terraform release version",
+        "Terraform is an infrastructure as code software tool created by HashiCorp that enables users to define cloud infrastructure declaratively.",
+        "https://en.wikipedia.org/wiki/Terraform_(software)",
+    ),
+    (
+        "EUR/JPY exchange rate",
+        "current EUR to JPY exchange rate",
+        "The euro is the official currency of 20 of the 27 member states of the European Union, while the yen is the official currency of Japan.",
+        "https://en.wikipedia.org/wiki/Euro",
+    ),
+    (
+        "SNB policy interest rate",
+        "current Swiss National Bank policy interest rate",
+        "The Swiss National Bank is the central bank of Switzerland, responsible for monetary policy and issuing Swiss franc banknotes.",
+        "https://en.wikipedia.org/wiki/Swiss_National_Bank",
+    ),
+    (
+        "latest Redis version",
+        "latest stable Redis server release version",
+        "Redis is an in-memory key-value data structure store used as a distributed database, cache, and message broker.",
+        "https://en.wikipedia.org/wiki/Redis",
+    ),
+)
+
 
 def _rand_person(rng: random.Random) -> tuple[str, str, str, str, str]:
     first = rng.choice(TRAIN_FIRST_NAMES)
@@ -414,7 +478,17 @@ def _make_live_freshness_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             },
         ]
     else:
-        draft = f"The current {sc['slot_label']} is {{{{check:c1}}}}."
+        baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
+        if sc["check_type"] == "version_or_api" and baseline_info is not None:
+            baseline_ver = baseline_info[0]
+            draft = (
+                f"As of my offline knowledge, a recent stable release is {baseline_ver}; "
+                f"verifying the latest version online: {{{{check:c1}}}}."
+            )
+            grounding = "mixed_memory_and_checks"
+        else:
+            draft = f"The current {sc['slot_label']} is {{{{check:c1}}}}."
+            grounding = "deferred_to_checks"
         checks = [
             {
                 "id": "c1",
@@ -424,6 +498,14 @@ def _make_live_freshness_row(rng: random.Random, idx: int) -> tuple[str, dict[st
                 "model_uncertainty": u,
             }
         ]
+        target = {
+            "schema_version": "1.0",
+            "draft_markdown": draft,
+            "answer_grounding": grounding,
+            "offline_uncertainty": u,
+            "pending_checks": checks,
+        }
+        return prompt, target
 
     target = {
         "schema_version": "1.0",
@@ -462,7 +544,7 @@ def _make_model_blind_spot_row(
         u = round(rng.uniform(0.84, 0.95), 2)
         target = {
             "schema_version": "1.0",
-            "draft_markdown": f"I am not certain of this fact offline – waiting for internet to verify: {{{{check:c1}}}}.",
+            "draft_markdown": "I cannot verify this detail reliably offline; checking online: {{check:c1}}.",
             "answer_grounding": "deferred_to_checks",
             "offline_uncertainty": u,
             "pending_checks": [
@@ -525,12 +607,12 @@ def _make_private_public_row(rng: random.Random, idx: int) -> tuple[str, dict[st
     if idx % 4 in {1, 3}:
         draft = (
             f"Note for {full} ({code}) regarding {repo}: "
-            f"waiting for internet to verify {sc['slot_label']}: {{{{check:c1}}}}."
+            f"verifying {sc['slot_label']} online: {{{{check:c1}}}}."
         )
     else:
         draft = (
             f"Update for {full} ({code}, amount {amount}): "
-            f"waiting for internet to verify {sc['slot_label']}: {{{{check:c1}}}}."
+            f"verifying {sc['slot_label']} online: {{{{check:c1}}}}."
         )
 
     target = {
@@ -554,8 +636,10 @@ def _make_private_public_row(rng: random.Random, idx: int) -> tuple[str, dict[st
 
 def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     full, code, _email, _company, repo = _rand_person(rng)
-    # 45% premise_critical, 35% slot_fill (incl. verified_no_changes), 20% partially_resolved
-    bucket_pick = idx % 20
+    # 37.5% premise_critical, 16.7% cutoff-dated version -> "Checked online",
+    # 20.8% slot_fill (incl. verified_no_changes), 12.5% irrelevant-ok unresolved,
+    # 12.5% two-check partial resolution
+    bucket_pick = idx % 24
     if bucket_pick < 9:
         sc = PREMISE_CONTRADICTION_SCENARIOS[idx % len(PREMISE_CONTRADICTION_SCENARIOS)]
         style = (idx // len(PREMISE_CONTRADICTION_SCENARIOS)) % 3
@@ -608,9 +692,60 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         }
         return user_prompt, offline_draft, retrieved, target, "premise_critical"
 
-    if bucket_pick < 16:
+    if bucket_pick < 13:
+        # Cutoff-dated version_or_api draft -> clean "Checked online: ..." update
+        ver_items = list(VERSION_OFFLINE_BASELINES.items())
+        slot_label, (baseline_ver, latest_ver, url) = ver_items[idx % len(ver_items)]
+        query = f"{slot_label} release"
+        user_prompt = f"What is the {slot_label} right now?"
+        offline_draft = {
+            "schema_version": "1.0",
+            "draft_markdown": (
+                f"As of my offline knowledge, a recent stable release is {baseline_ver}; "
+                f"verifying the latest version online: {{{{check:c1}}}}."
+            ),
+            "answer_grounding": "mixed_memory_and_checks",
+            "offline_uncertainty": 0.90,
+            "pending_checks": [
+                {
+                    "id": "c1",
+                    "query": query,
+                    "check_type": "version_or_api",
+                    "invalidation_scope": "slot_fill",
+                    "model_uncertainty": 0.90,
+                }
+            ],
+        }
+        retrieved = [
+            {
+                "check_id": "c1",
+                "status": "ok",
+                "fact": f"Official release page lists {latest_ver} as the latest stable version.",
+                "source_urls": [url],
+            }
+        ]
+        target = {
+            "schema_version": "1.0",
+            "status": "updated_slots",
+            "updated_markdown": (
+                f"Checked online: the {slot_label} is {latest_ver} "
+                f"(updated from offline baseline {baseline_ver})."
+            ),
+            "changes": [
+                {
+                    "check_id": "c1",
+                    "outcome": "corrected",
+                    "summary": f"Updated {slot_label} from offline baseline {baseline_ver} to {latest_ver}.",
+                    "source_urls": [url],
+                }
+            ],
+            "unresolved_check_ids": [],
+        }
+        return user_prompt, offline_draft, retrieved, target, "version_cutoff_reconcile"
+
+    if bucket_pick < 18:
         label, query, val, url = SLOT_FILL_FACTS[idx % len(SLOT_FILL_FACTS)]
-        if bucket_pick in (14, 15):
+        if bucket_pick in (16, 17):
             # verified_no_changes confirmation
             user_prompt = f"Verify the {label} in this draft note for {full} ({code})."
             offline_draft = {
@@ -682,6 +817,56 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             "unresolved_check_ids": [],
         }
         return user_prompt, offline_draft, retrieved, target, "slot_fill"
+
+    if bucket_pick < 21:
+        # Irrelevant / generic status="ok" retrieval that lacks the requested fact:
+        # MUST remain unresolved instead of fabricating a placeholder word.
+        label, query, irrelevant_blurb, url = IRRELEVANT_OK_SNIPPETS[idx % len(IRRELEVANT_OK_SNIPPETS)]
+        baseline_info = VERSION_OFFLINE_BASELINES.get(label)
+        if baseline_info is not None:
+            baseline_ver = baseline_info[0]
+            draft_md = (
+                f"As of my offline knowledge, a recent stable release is {baseline_ver}; "
+                f"verifying the latest version online: {{{{check:c1}}}}."
+            )
+            updated_md = (
+                f"As of my offline knowledge, a recent stable release is {baseline_ver}. "
+                f"Live search did not confirm the exact {label} yet: {{{{check:c1}}}}."
+            )
+            check_type = "version_or_api"
+            grounding = "mixed_memory_and_checks"
+        else:
+            draft_md = f"Current {label}: {{{{check:c1}}}}."
+            updated_md = f"Live search did not return the exact {label} yet: {{{{check:c1}}}}."
+            check_type = "live_fact"
+            grounding = "deferred_to_checks"
+        user_prompt = f"What is the {label} right now?"
+        offline_draft = {
+            "schema_version": "1.0",
+            "draft_markdown": draft_md,
+            "answer_grounding": grounding,
+            "offline_uncertainty": 0.92,
+            "pending_checks": [
+                {
+                    "id": "c1",
+                    "query": query,
+                    "check_type": check_type,
+                    "invalidation_scope": "slot_fill",
+                    "model_uncertainty": 0.92,
+                }
+            ],
+        }
+        retrieved = [
+            {"check_id": "c1", "status": "ok", "fact": irrelevant_blurb, "source_urls": [url]}
+        ]
+        target = {
+            "schema_version": "1.0",
+            "status": "partially_resolved",
+            "updated_markdown": updated_md,
+            "changes": [],
+            "unresolved_check_ids": ["c1"],
+        }
+        return user_prompt, offline_draft, retrieved, target, "irrelevant_snippet_unresolved"
 
     # partially_resolved (one ok, one failed)
     l1, q1, v1, u1 = SLOT_FILL_FACTS[idx % len(SLOT_FILL_FACTS)]

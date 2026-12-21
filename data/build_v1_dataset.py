@@ -44,6 +44,7 @@ from data.build_sft_dataset import (
     TRAIN_LAST_NAMES,
     TRAIN_REPOS,
     TRAIN_STREETS,
+    VERSION_OFFLINE_BASELINES,
     _make_live_freshness_row,
     _make_model_blind_spot_row,
     _make_reconciliation_row,
@@ -662,7 +663,7 @@ def _gen_rich_private_public_mixed(
             f"Subject: Update on {ref_id} ({company_title})\n\n"
             f"Hi {person},\n\n"
             f"I have prepared the summary for {ref_id} (£{amount:,}) for {company_title}. "
-            f"Before I send the final figures, I am waiting for internet access to verify the {sc['slot_label']}: "
+            f"Before I send the final figures, I will verify the {sc['slot_label']} online: "
             f"{{{{check:c1}}}}.\n\n"
             "I will send the updated numbers as soon as that check completes."
         )
@@ -930,10 +931,16 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
         prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
         suffix = rng.choice(_LIVE_FOLLOWUP_SUFFIXES)
         prompt = f"{prefix}{sc['implicit']}{suffix}"
-        draft = (
-            f"I am offline right now and cannot verify live external data. "
-            f"Once internet access returns, I will check {sc['slot_label']}: {{{{check:c1}}}}."
-        )
+        baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
+        if sc["check_type"] == "version_or_api" and baseline_info is not None:
+            draft = (
+                f"As of my offline knowledge, a recent stable release is {baseline_info[0]}; "
+                f"verifying the latest version online: {{{{check:c1}}}}."
+            )
+            grounding_override = "mixed_memory_and_checks"
+        else:
+            draft = f"Checking {sc['slot_label']} online: {{{{check:c1}}}}."
+            grounding_override = "deferred_to_checks"
         checks = [
             {
                 "id": "c1",
@@ -943,11 +950,28 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
                 "model_uncertainty": u,
             }
         ]
+        target = {
+            "schema_version": "1.0",
+            "draft_markdown": draft,
+            "answer_grounding": grounding_override,
+            "offline_uncertainty": u,
+            "pending_checks": checks,
+        }
+        return prompt, target
     elif roll == 2:
         prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
         suffix = rng.choice(_LIVE_FOLLOWUP_SUFFIXES)
         prompt = f"{prefix}{sc['explicit']}{suffix}"
-        draft = f"Pending live verification for {sc['slot_label']}: {{{{check:c1}}}}."
+        baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
+        if sc["check_type"] == "version_or_api" and baseline_info is not None:
+            draft = (
+                f"As of my offline knowledge, a recent stable release is {baseline_info[0]}; "
+                f"verifying online: {{{{check:c1}}}}."
+            )
+            grounding_override = "mixed_memory_and_checks"
+        else:
+            draft = f"Current {sc['slot_label']}: {{{{check:c1}}}}."
+            grounding_override = "deferred_to_checks"
         checks = [
             {
                 "id": "c1",
@@ -957,6 +981,14 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
                 "model_uncertainty": u,
             }
         ]
+        target = {
+            "schema_version": "1.0",
+            "draft_markdown": draft,
+            "answer_grounding": grounding_override,
+            "offline_uncertainty": u,
+            "pending_checks": checks,
+        }
+        return prompt, target
     elif roll == 3:
         # Natural developer/finance/travel phrasing without explicit "online" hand-holding
         templates = (

@@ -135,3 +135,54 @@ def test_v2_static_dev_is_valid_and_disjoint_from_other_dev_splits() -> None:
     # Expanded training seeds must also pass contamination filter
     clean_seeds = filter_uncontaminated_seeds(EXPANDED_STATIC_TRAP_SEEDS)
     assert len(clean_seeds) == len(EXPANDED_STATIC_TRAP_SEEDS)
+
+
+def test_v15_sft_templates_remove_boilerplate_and_teach_cutoff_and_unresolved_reconciliation() -> None:
+    import random
+    from data.build_sft_dataset import (
+        _make_live_freshness_row,
+        _make_private_public_row,
+        _make_reconciliation_row,
+    )
+    from offline_first_llm.contracts import validate_offline_draft, validate_reconciliation
+
+    rng = random.Random(2026)
+    seen_cutoff_draft = False
+    for idx in range(48):
+        _, draft_live = _make_live_freshness_row(rng, idx)
+        v_live = validate_offline_draft(draft_live)
+        assert v_live.is_valid, f"live draft invalid: {v_live.schema_errors} {v_live.semantic_errors}"
+        md_lower = draft_live["draft_markdown"].lower()
+        assert "offline draft" not in md_lower
+        assert "waiting for internet" not in md_lower
+        if "as of my offline knowledge" in md_lower:
+            seen_cutoff_draft = True
+
+        _, draft_priv, _ = _make_private_public_row(rng, idx)
+        v_priv = validate_offline_draft(draft_priv)
+        assert v_priv.is_valid
+        priv_lower = draft_priv["draft_markdown"].lower()
+        assert "offline draft" not in priv_lower
+        assert "waiting for internet" not in priv_lower
+
+    assert seen_cutoff_draft, "Expected cutoff-dated version_or_api offline drafts in SFT"
+
+    sub_types: set[str] = set()
+    for idx in range(48):
+        _, draft_obj, retrieved, target, sub_type = _make_reconciliation_row(rng, idx)
+        sub_types.add(sub_type)
+        expected_ids = {c["id"] for c in draft_obj["pending_checks"]}
+        v_rec = validate_reconciliation(target, expected_check_ids=expected_ids)
+        assert v_rec.is_valid, f"{sub_type} invalid: {v_rec.schema_errors} {v_rec.semantic_errors}"
+        if sub_type == "version_cutoff_reconcile":
+            assert target["updated_markdown"].startswith("Checked online:")
+            assert target["status"] == "updated_slots"
+        elif sub_type == "irrelevant_snippet_unresolved":
+            assert retrieved[0]["status"] == "ok"
+            assert target["status"] == "partially_resolved"
+            assert target["changes"] == []
+            assert target["unresolved_check_ids"] == ["c1"]
+            assert "{{check:c1}}" in target["updated_markdown"]
+
+    assert "version_cutoff_reconcile" in sub_types
+    assert "irrelevant_snippet_unresolved" in sub_types
