@@ -393,7 +393,7 @@ def _make_live_freshness_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         sc2 = LIVE_SCENARIOS[(idx + 11) % len(LIVE_SCENARIOS)]
         prompt = f"{base_prompt} Also check: {sc2['explicit']}"
         draft = (
-            f"Offline draft ready – waiting for internet to verify two items:\n"
+            f"Summary to verify online:\n"
             f"- {sc['slot_label']}: {{{{check:c1}}}}\n"
             f"- {sc2['slot_label']}: {{{{check:c2}}}}"
         )
@@ -414,7 +414,7 @@ def _make_live_freshness_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             },
         ]
     else:
-        draft = f"Offline draft – waiting for internet to verify {sc['slot_label']}: {{{{check:c1}}}}."
+        draft = f"The current {sc['slot_label']} is {{{{check:c1}}}}."
         checks = [
             {
                 "id": "c1",
