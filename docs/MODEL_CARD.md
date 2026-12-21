@@ -80,7 +80,7 @@ All runs below use `--disable-thinking`. `v1.1` and `v1.2` quantized rows includ
 
 ## Fast-Mobile Tier (`Qwen3-1.7B` `v1.3`, `1.05 GB` GGUF)
 
-To support mid-range Android devices and iOS RAM budgets (`< 2.5 GB` resident memory), we trained and exported a `Qwen3-1.7B` tier ([`adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-1.7b-v1.3-gguf)) using the same pipeline plus our new contamination-checked `conversational_non_task` slice and strengthened GRPO over-deferral penalties (`-0.85` / `-1.25`).
+To support mid-range Android devices and iOS RAM budgets (`< 2.5 GB` resident memory), we trained and exported a `Qwen3-1.7B` tier (published in [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf), tagged `1.7b-v1.4`) using the same pipeline plus our contamination-checked `conversational_non_task` slice, expanded static-trap probing (`1,631` prompts), and strengthened GRPO penalties (`-3.00` overconfident static traps, `-0.85` / `-1.25` over-deferral).
 
 - **Base-model probe (`519` prompts):** `38.3%` accuracy, `61.7%` blind-spot rate (`320` blind spots), `0.7948` max-entropy error AUROC.
 - **Exported sizes:** `imatrix-Q4_K_M` = `1,056.1 MB` (`1,107,414,848 B`, `minFreeRamMb = 1536`), `Q6_K` = `1,352.1 MB` (`1,417,760,576 B`).
