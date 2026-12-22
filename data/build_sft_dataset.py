@@ -756,7 +756,21 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             ver_items = list(VERSION_OFFLINE_BASELINES.items())
             slot_label, (_baseline_ver, latest_ver, url) = ver_items[idx % len(ver_items)]
             query = f"{slot_label} release"
-            user_prompt = f"What is the {slot_label}?"
+            ver_templates = (
+                f"What is the {slot_label}?",
+                f"Can you check the {slot_label} for {repo}?",
+                f"Quick check for {full} ({code}): what is the {slot_label}?",
+                f"Before upgrading {repo}, tell me the {slot_label}.",
+                f"What's the {slot_label} right now for our {repo} setup?",
+            )
+            tpl_i = (idx // len(ver_items)) % len(ver_templates)
+            user_prompt = ver_templates[tpl_i]
+            if tpl_i == 2:
+                updated_md = f"Hi {full} ({code}), the {slot_label} is {latest_ver}."
+            elif tpl_i in (1, 3, 4):
+                updated_md = f"For {repo}, the {slot_label} is {latest_ver}."
+            else:
+                updated_md = f"The {slot_label} is {latest_ver}."
             offline_draft = canonicalize_offline_draft_dict(
                 {
                     "schema_version": "1.0",
@@ -785,7 +799,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             target = {
                 "schema_version": "1.0",
                 "status": "updated_slots",
-                "updated_markdown": f"The {slot_label} is {latest_ver}.",
+                "updated_markdown": updated_md,
                 "changes": [
                     {
                         "check_id": "c1",
@@ -803,8 +817,20 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
             user_prompt = f"Draft a short note for {full} ({code}) with the current {label}."
             updated_md = f"Note for {full} ({code}): The current {label} is {val}."
         else:
-            user_prompt = f"What is the current {label}?"
-            updated_md = f"The current {label} is {val}."
+            fact_templates = (
+                f"What is the current {label}?",
+                f"Quick lookup for {full} ({code}): what is the current {label}?",
+                f"Can you check the current {label} for {repo}?",
+                f"Please tell {full} ({code}) the current {label}.",
+            )
+            ft_i = (idx // len(SLOT_FILL_FACTS)) % len(fact_templates)
+            user_prompt = fact_templates[ft_i]
+            if ft_i in (1, 3):
+                updated_md = f"For {full} ({code}), the current {label} is {val}."
+            elif ft_i == 2:
+                updated_md = f"For {repo}, the current {label} is {val}."
+            else:
+                updated_md = f"The current {label} is {val}."
         offline_draft = canonicalize_offline_draft_dict(
             {
                 "schema_version": "1.0",

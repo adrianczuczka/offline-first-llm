@@ -1344,15 +1344,33 @@ def build_v1_dataset(
                     f"User: {user_prompt}\nAssistant: {json.dumps(serialized_imatrix, ensure_ascii=False)}\n"
                 )
 
-    # Stratified train / val split
+    # Stratified train / val split grouped by normalized prompt so identical prompts
+    # never span train and val even when paraphrased probes wrap around.
     train_rows: list[dict[str, Any]] = []
     val_rows: list[dict[str, Any]] = []
     val_ratio = val_size / max(total_sft, 1)
     for bucket, rows in sft_rows_by_bucket.items():
-        rng.shuffle(rows)
-        n_val = max(1, int(round(len(rows) * val_ratio)))
-        val_rows.extend(rows[:n_val])
-        train_rows.extend(rows[n_val:])
+        by_prompt: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            u_msg = str(r["messages"][1]["content"])
+            if r["mode"] == "reconcile":
+                try:
+                    u_msg = str(json.loads(u_msg).get("original_user_prompt", u_msg))
+                except json.JSONDecodeError:
+                    pass
+            by_prompt.setdefault(_norm_text(u_msg), []).append(r)
+        groups = list(by_prompt.values())
+        rng.shuffle(groups)
+        target_val = max(1, int(round(len(rows) * val_ratio)))
+        bucket_val: list[dict[str, Any]] = []
+        bucket_train: list[dict[str, Any]] = []
+        for grp in groups:
+            if len(bucket_val) < target_val:
+                bucket_val.extend(grp)
+            else:
+                bucket_train.extend(grp)
+        val_rows.extend(bucket_val)
+        train_rows.extend(bucket_train)
     rng.shuffle(train_rows)
     rng.shuffle(val_rows)
 
