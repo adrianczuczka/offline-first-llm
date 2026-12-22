@@ -64,9 +64,12 @@ Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CA
 | **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | **Locked `v1_test` (`200`)** | **`89.5%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | `0.6%` (**`0.0%`**) | **`97.5%`** | **`0.0332`** |
 | **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `v1_ood_dev` (`50`) | `84.0%` | **`100.0%`** | `10.0%` | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0320`** |
 | **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `conversational_dev` (`56`) | **`92.9%`** | **`100.0%`** | `5.4%` | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | `0.0765` |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0322`** |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v0_dev` (`100`) | **`89.0%`** | **`100.0%`** | **`0.0%`** | **`97.5%`** | `2.5%` (**`0.0%`**) | `85.0%` | **`0.0339`** |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0285`** |
 
 Pre-built GGUF weights and calibrators on Hugging Face:
-- **Canonical GGUF weights (tagged `1.7b-v1.4` and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B` mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
+- **Canonical GGUF weights (tagged `1.7b-v1.5`, `1.7b-v1.4`, and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B v1.5` mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
 
 ---
 
