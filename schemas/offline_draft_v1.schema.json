@@ -7,20 +7,15 @@
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "draft_markdown",
     "answer_grounding",
     "offline_uncertainty",
-    "pending_checks"
+    "pending_checks",
+    "draft_markdown"
   ],
   "properties": {
     "schema_version": {
       "type": "string",
       "const": "1.0"
-    },
-    "draft_markdown": {
-      "type": "string",
-      "minLength": 1,
-      "description": "User-facing markdown draft. Deferred values use {{check:<id>}} placeholders matching entries in pending_checks."
     },
     "answer_grounding": {
       "type": "string",
@@ -87,6 +82,11 @@
           }
         }
       }
+    },
+    "draft_markdown": {
+      "type": "string",
+      "minLength": 1,
+      "description": "User-facing markdown draft. Deferred values use {{check:<id>}} placeholders matching entries in pending_checks."
     }
   }
 }

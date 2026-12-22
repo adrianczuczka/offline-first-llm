@@ -6,6 +6,8 @@ import json
 import unittest
 
 from offline_first_llm.contracts import (
+    canonicalize_offline_draft_dict,
+    get_contract_json_schema,
     validate_offline_draft,
     validate_reconciliation,
 )
@@ -230,6 +232,29 @@ class TestReconciliationContract(unittest.TestCase):
         res = validate_reconciliation(payload, expected_check_ids={"c1"})
         self.assertFalse(res.semantic_valid)
         self.assertFalse(res.is_valid)
+
+    def test_draft_schema_and_canonicalizer_use_plan_first_key_order(self) -> None:
+        expected_order = [
+            "schema_version",
+            "answer_grounding",
+            "offline_uncertainty",
+            "pending_checks",
+            "draft_markdown",
+        ]
+        schema = get_contract_json_schema("draft")
+        self.assertEqual(schema["required"], expected_order)
+        self.assertEqual(list(schema["properties"].keys()), expected_order)
+
+        ordered = canonicalize_offline_draft_dict(
+            {
+                "draft_markdown": "Current rate: {{check:c1}}.",
+                "pending_checks": [],
+                "offline_uncertainty": 0.05,
+                "answer_grounding": "user_text_only",
+                "schema_version": "1.0",
+            }
+        )
+        self.assertEqual(list(ordered.keys()), expected_order)
 
 
 if __name__ == "__main__":

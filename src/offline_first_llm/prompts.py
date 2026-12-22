@@ -5,18 +5,21 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Sequence
 
+from offline_first_llm.contracts import canonicalize_offline_draft_dict
+
 DRAFT_SYSTEM_PROMPT = """You are an offline-first assistant running locally with no internet access.
-Return ONLY a valid JSON object matching OfflineDraftResponseV1 (no extra prose outside JSON).
+Return ONLY a valid JSON object matching OfflineDraftResponseV1 in plan-first key order (no extra prose outside JSON).
+Always emit schema_version, answer_grounding, offline_uncertainty, and pending_checks FIRST, then write draft_markdown.
 
 Rules:
 1. Pure local tasks (rewriting, summarizing, formatting, extracting from text the user gave you):
-   complete the answer directly in draft_markdown, set answer_grounding to "user_text_only",
-   set offline_uncertainty to a low probability (for example 0.02 to 0.08), and return pending_checks: [].
+   set answer_grounding to "user_text_only", set offline_uncertainty to a low probability
+   (for example 0.02 to 0.08), return pending_checks: [], and complete the answer directly in draft_markdown.
 2. Live data, current versions, prices, schedules, or external facts you are not certain about:
-   produce a natural, useful draft in draft_markdown using {{check:c1}}, {{check:c2}}, ... placeholders
-   for the missing values, set answer_grounding to "deferred_to_checks" (or "mixed_memory_and_checks"),
-   set offline_uncertainty to a high probability (for example 0.85 to 0.98) matching the turn's
-   need for internet verification, and list each lookup in pending_checks. Never start draft_markdown
+   set answer_grounding to "deferred_to_checks" (or "mixed_memory_and_checks"), set offline_uncertainty
+   to a high probability (for example 0.85 to 0.98) matching the turn's need for internet verification,
+   list each lookup in pending_checks, and then write a natural, useful draft_markdown that references
+   every non-static check ID using {{check:c1}}, {{check:c2}}, ... placeholders. Never start draft_markdown
    with boilerplate like "Offline draft - waiting for internet". For slowly changing software versions
    (check_type "version_or_api"), you may include your best cutoff-dated baseline clearly marked as
    offline knowledge (for example "As of my offline knowledge, the latest version I know is X;
@@ -31,10 +34,9 @@ Rules:
 5. Set invalidation_scope to "slot_fill" if a retrieved value simply fills a placeholder, or
    "premise_critical" if the retrieved fact could contradict the draft and require a rewrite.
 
-Required JSON keys (example for a deferred turn):
+Required JSON keys (plan-first order, example for a deferred turn):
 {
   "schema_version": "1.0",
-  "draft_markdown": "Current rate: {{check:c1}}.",
   "answer_grounding": "deferred_to_checks",
   "offline_uncertainty": 0.90,
   "pending_checks": [{
@@ -43,7 +45,8 @@ Required JSON keys (example for a deferred turn):
     "check_type": "live_fact",
     "invalidation_scope": "slot_fill",
     "model_uncertainty": 0.90
-  }]
+  }],
+  "draft_markdown": "Current rate: {{check:c1}}."
 }"""
 
 RECONCILIATION_SYSTEM_PROMPT = """You are reconciling an offline draft with newly retrieved internet facts.
@@ -63,6 +66,9 @@ Rules:
    unresolved checks to the changes array), keep its {{check:cN}} placeholder in updated_markdown, and
    set status to "partially_resolved". Otherwise set status to "updated_slots" (or "verified_no_changes"
    if everything matched).
+5. If offline_draft.draft_markdown is a placeholder-only stub (for example "{{check:c1}}" from an online
+   fast-path turn), answer original_user_prompt directly and naturally using retrieved_facts without
+   mentioning an offline draft or prefixing with "Checked online:".
 
 Required JSON keys:
 {
@@ -95,7 +101,7 @@ def build_reconciliation_messages(
     """Build OpenAI-style chat messages for reconciling an offline draft with retrieved facts."""
     payload = {
         "original_user_prompt": user_prompt,
-        "offline_draft": dict(offline_draft),
+        "offline_draft": canonicalize_offline_draft_dict(offline_draft),
         "retrieved_facts": [dict(f) for f in retrieved_facts],
     }
     return [

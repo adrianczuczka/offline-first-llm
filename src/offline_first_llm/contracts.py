@@ -6,7 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlparse
 
 SCHEMA_VERSION = "1.0"
@@ -89,6 +89,29 @@ class ValidationResult:
     @property
     def is_valid(self) -> bool:
         return self.schema_valid and self.semantic_valid
+
+
+def canonicalize_offline_draft_dict(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Return an OfflineDraftResponseV1 dict in canonical plan-first key order.
+
+    Emitting answer_grounding, offline_uncertainty, and pending_checks before draft_markdown
+    allows constrained decoders to plan checks first (reducing unreferenced check IDs) and lets
+    online clients early-exit before generating an offline draft when checks are required.
+    """
+    ordered: dict[str, Any] = {}
+    for key in (
+        "schema_version",
+        "answer_grounding",
+        "offline_uncertainty",
+        "pending_checks",
+        "draft_markdown",
+    ):
+        if key in payload:
+            ordered[key] = payload[key]
+    for key, value in payload.items():
+        if key not in ordered:
+            ordered[key] = value
+    return ordered
 
 
 def extract_placeholders(markdown: str) -> list[str]:
@@ -558,14 +581,13 @@ _FALLBACK_DRAFT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "required": [
         "schema_version",
-        "draft_markdown",
         "answer_grounding",
         "offline_uncertainty",
         "pending_checks",
+        "draft_markdown",
     ],
     "properties": {
         "schema_version": {"type": "string", "enum": [SCHEMA_VERSION]},
-        "draft_markdown": {"type": "string", "minLength": 1},
         "answer_grounding": {"type": "string", "enum": sorted(ANSWER_GROUNDINGS)},
         "offline_uncertainty": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "pending_checks": {
@@ -589,6 +611,7 @@ _FALLBACK_DRAFT_SCHEMA: dict[str, Any] = {
                 },
             },
         },
+        "draft_markdown": {"type": "string", "minLength": 1},
     },
 }
 

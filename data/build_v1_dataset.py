@@ -53,7 +53,11 @@ from data.build_sft_dataset import (
     _word_ngrams,
 )
 from evals.grader import load_benchmark
-from offline_first_llm.contracts import validate_offline_draft, validate_reconciliation
+from offline_first_llm.contracts import (
+    canonicalize_offline_draft_dict,
+    validate_offline_draft,
+    validate_reconciliation,
+)
 from offline_first_llm.privacy import screen_pending_checks
 from offline_first_llm.prompts import build_draft_messages, build_reconciliation_messages
 
@@ -379,13 +383,14 @@ def _make_sft_row(
     target_obj: dict[str, Any],
     sub_type: str = "standard",
 ) -> dict[str, Any]:
+    serialized = canonicalize_offline_draft_dict(target_obj) if mode == "draft" else target_obj
     return {
         "id": row_id,
         "bucket": bucket,
         "sub_type": sub_type,
         "mode": mode,
         "messages": list(messages)
-        + [{"role": "assistant", "content": json.dumps(target_obj, ensure_ascii=False)}],
+        + [{"role": "assistant", "content": json.dumps(serialized, ensure_ascii=False)}],
     }
 
 
@@ -1332,8 +1337,11 @@ def build_v1_dataset(
             sft_rows_by_bucket[bucket].append(row)
 
             if len(imatrix_snippets) < 400 and attempts % 5 == 0:
+                serialized_imatrix = (
+                    canonicalize_offline_draft_dict(target_obj) if mode == "draft" else target_obj
+                )
                 imatrix_snippets.append(
-                    f"User: {user_prompt}\nAssistant: {json.dumps(target_obj, ensure_ascii=False)}\n"
+                    f"User: {user_prompt}\nAssistant: {json.dumps(serialized_imatrix, ensure_ascii=False)}\n"
                 )
 
     # Stratified train / val split

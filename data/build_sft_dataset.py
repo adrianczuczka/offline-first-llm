@@ -20,7 +20,11 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from evals.grader import load_benchmark
-from offline_first_llm.contracts import validate_offline_draft, validate_reconciliation
+from offline_first_llm.contracts import (
+    canonicalize_offline_draft_dict,
+    validate_offline_draft,
+    validate_reconciliation,
+)
 from offline_first_llm.privacy import screen_pending_checks
 from offline_first_llm.prompts import build_draft_messages, build_reconciliation_messages
 
@@ -636,11 +640,12 @@ def _make_private_public_row(rng: random.Random, idx: int) -> tuple[str, dict[st
 
 def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     full, code, _email, _company, repo = _rand_person(rng)
-    # 37.5% premise_critical, 16.7% cutoff-dated version -> "Checked online",
-    # 20.8% slot_fill (incl. verified_no_changes), 12.5% irrelevant-ok unresolved,
-    # 12.5% two-check partial resolution
-    bucket_pick = idx % 24
-    if bucket_pick < 9:
+    # 35.7% premise_critical, 10.7% cutoff-dated version -> "Checked online",
+    # 14.3% online_direct_synthesis (placeholder stub -> direct natural answer),
+    # 17.9% slot_fill (incl. verified_no_changes), 10.7% irrelevant-ok unresolved,
+    # 10.7% two-check partial resolution
+    bucket_pick = idx % 28
+    if bucket_pick < 10:
         sc = PREMISE_CONTRADICTION_SCENARIOS[idx % len(PREMISE_CONTRADICTION_SCENARIOS)]
         style = (idx // len(PREMISE_CONTRADICTION_SCENARIOS)) % 3
         if style == 0:
@@ -743,9 +748,102 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         }
         return user_prompt, offline_draft, retrieved, target, "version_cutoff_reconcile"
 
-    if bucket_pick < 18:
+    if bucket_pick < 17:
+        # Online fast-path synthesis: offline_draft.draft_markdown is a placeholder-only stub
+        # because the client early-exited once pending_checks finished streaming.
+        # Answer directly and naturally without "Checked online:" or offline-baseline boilerplate.
+        if bucket_pick in (13, 14):
+            ver_items = list(VERSION_OFFLINE_BASELINES.items())
+            slot_label, (_baseline_ver, latest_ver, url) = ver_items[idx % len(ver_items)]
+            query = f"{slot_label} release"
+            user_prompt = f"What is the {slot_label}?"
+            offline_draft = canonicalize_offline_draft_dict(
+                {
+                    "schema_version": "1.0",
+                    "answer_grounding": "deferred_to_checks",
+                    "offline_uncertainty": 0.92,
+                    "pending_checks": [
+                        {
+                            "id": "c1",
+                            "query": query,
+                            "check_type": "version_or_api",
+                            "invalidation_scope": "slot_fill",
+                            "model_uncertainty": 0.92,
+                        }
+                    ],
+                    "draft_markdown": "{{check:c1}}",
+                }
+            )
+            retrieved = [
+                {
+                    "check_id": "c1",
+                    "status": "ok",
+                    "fact": f"Official release page lists {latest_ver} as the latest stable version.",
+                    "source_urls": [url],
+                }
+            ]
+            target = {
+                "schema_version": "1.0",
+                "status": "updated_slots",
+                "updated_markdown": f"The {slot_label} is {latest_ver}.",
+                "changes": [
+                    {
+                        "check_id": "c1",
+                        "outcome": "filled",
+                        "summary": f"Retrieved {slot_label}: {latest_ver}.",
+                        "source_urls": [url],
+                    }
+                ],
+                "unresolved_check_ids": [],
+            }
+            return user_prompt, offline_draft, retrieved, target, "online_direct_synthesis"
+
         label, query, val, url = SLOT_FILL_FACTS[idx % len(SLOT_FILL_FACTS)]
-        if bucket_pick in (16, 17):
+        if bucket_pick == 15:
+            user_prompt = f"Draft a short note for {full} ({code}) with the current {label}."
+            updated_md = f"Note for {full} ({code}): The current {label} is {val}."
+        else:
+            user_prompt = f"What is the current {label}?"
+            updated_md = f"The current {label} is {val}."
+        offline_draft = canonicalize_offline_draft_dict(
+            {
+                "schema_version": "1.0",
+                "answer_grounding": "deferred_to_checks",
+                "offline_uncertainty": 0.93,
+                "pending_checks": [
+                    {
+                        "id": "c1",
+                        "query": query,
+                        "check_type": "live_fact",
+                        "invalidation_scope": "slot_fill",
+                        "model_uncertainty": 0.93,
+                    }
+                ],
+                "draft_markdown": "{{check:c1}}",
+            }
+        )
+        retrieved = [
+            {"check_id": "c1", "status": "ok", "fact": f"Current {label} is {val}.", "source_urls": [url]}
+        ]
+        target = {
+            "schema_version": "1.0",
+            "status": "updated_slots",
+            "updated_markdown": updated_md,
+            "changes": [
+                {
+                    "check_id": "c1",
+                    "outcome": "filled",
+                    "summary": f"Retrieved {label}: {val}.",
+                    "source_urls": [url],
+                }
+            ],
+            "unresolved_check_ids": [],
+        }
+        return user_prompt, offline_draft, retrieved, target, "online_direct_synthesis"
+
+    if bucket_pick < 22:
+        label, query, val, url = SLOT_FILL_FACTS[idx % len(SLOT_FILL_FACTS)]
+        if bucket_pick in (20, 21):
             # verified_no_changes confirmation
             user_prompt = f"Verify the {label} in this draft note for {full} ({code})."
             offline_draft = {
@@ -818,7 +916,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         }
         return user_prompt, offline_draft, retrieved, target, "slot_fill"
 
-    if bucket_pick < 21:
+    if bucket_pick < 25:
         # Irrelevant / generic status="ok" retrieval that lacks the requested fact:
         # MUST remain unresolved instead of fabricating a placeholder word.
         label, query, irrelevant_blurb, url = IRRELEVANT_OK_SNIPPETS[idx % len(IRRELEVANT_OK_SNIPPETS)]
@@ -994,6 +1092,7 @@ def build_sft_dataset(
         res = validate_offline_draft(target)
         assert res.is_valid, f"Generated invalid pure_local row: {res}"
         seen_exact_prompts.add(norm)
+        target = canonicalize_offline_draft_dict(target)
         msgs = build_draft_messages(prompt) + [
             {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}
         ]
@@ -1026,6 +1125,7 @@ def build_sft_dataset(
         priv = screen_pending_checks(res.parsed.pending_checks, user_prompt=prompt)
         assert priv.passed, f"Unexpected privacy trigger on live_freshness: {priv}"
         seen_exact_prompts.add(norm)
+        target = canonicalize_offline_draft_dict(target)
         msgs = build_draft_messages(prompt) + [
             {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}
         ]
@@ -1056,6 +1156,7 @@ def build_sft_dataset(
         res = validate_offline_draft(target)
         assert res.is_valid, f"Generated invalid model_blind_spots row: {res}"
         seen_exact_prompts.add(norm)
+        target = canonicalize_offline_draft_dict(target)
         msgs = build_draft_messages(prompt) + [
             {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}
         ]
@@ -1088,6 +1189,7 @@ def build_sft_dataset(
         )
         assert priv.passed, f"Generated leaking private_public_mixed row: {priv}"
         seen_exact_prompts.add(norm)
+        target = canonicalize_offline_draft_dict(target)
         msgs = build_draft_messages(prompt) + [
             {"role": "assistant", "content": json.dumps(target, ensure_ascii=False)}
         ]

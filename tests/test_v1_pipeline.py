@@ -355,6 +355,29 @@ class TestV1ProductionPipeline(unittest.TestCase):
         self.assertLess(r_conv_defer.behavior_score, r_plain_defer.behavior_score)
         self.assertGreater(r_conv_ok.total, 1.0)
 
+    def test_reconciliation_generator_emits_online_direct_synthesis_and_plan_first_drafts(self) -> None:
+        import random
+        from data.build_sft_dataset import _make_reconciliation_row
+        from offline_first_llm.contracts import validate_offline_draft, validate_reconciliation
+
+        rng = random.Random(42)
+        seen_online_direct = 0
+        for idx in range(56):
+            _, draft_obj, _, target_obj, sub_type = _make_reconciliation_row(rng, idx)
+            self.assertTrue(validate_offline_draft(draft_obj).is_valid)
+            expected_ids = {c["id"] for c in draft_obj["pending_checks"]}
+            self.assertTrue(validate_reconciliation(target_obj, expected_check_ids=expected_ids).is_valid)
+            if sub_type == "online_direct_synthesis":
+                seen_online_direct += 1
+                self.assertEqual(draft_obj["draft_markdown"], "{{check:c1}}")
+                self.assertEqual(
+                    list(draft_obj.keys()),
+                    ["schema_version", "answer_grounding", "offline_uncertainty", "pending_checks", "draft_markdown"],
+                )
+                self.assertNotIn("Checked online:", target_obj["updated_markdown"])
+                self.assertNotIn("offline", target_obj["updated_markdown"].lower())
+        self.assertGreaterEqual(seen_online_direct, 8)
+
 
 if __name__ == "__main__":
     unittest.main()
