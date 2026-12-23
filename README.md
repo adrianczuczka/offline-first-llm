@@ -26,7 +26,6 @@ The model outputs lean, machine-readable JSON validated against [`schemas/offlin
 ```json
 {
   "schema_version": "1.0",
-  "draft_markdown": "Draft update for Alex Rivera (Order #4821). Current EU VAT rate for digital services in Germany: {{check:c1}}.",
   "answer_grounding": "deferred_to_checks",
   "offline_uncertainty": 0.94,
   "pending_checks": [
@@ -37,7 +36,8 @@ The model outputs lean, machine-readable JSON validated against [`schemas/offlin
       "invalidation_scope": "slot_fill",
       "model_uncertainty": 0.94
     }
-  ]
+  ],
+  "draft_markdown": "Draft update for Alex Rivera (Order #4821). Current EU VAT rate for digital services in Germany: {{check:c1}}."
 }
 ```
 
@@ -64,12 +64,15 @@ Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CA
 | **v1.2 GRPO `imatrix-Q4_K_M` (`2.4 GB`)** | **Locked `v1_test` (`200`)** | **`89.5%`** | **`99.5%`** | **`2.5%`** | **`98.8%`** | `0.6%` (**`0.0%`**) | **`97.5%`** | **`0.0332`** |
 | **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `v1_ood_dev` (`50`) | `84.0%` | **`100.0%`** | `10.0%` | **`100.0%`** | **`0.0%`** (`0.0%`) | **`90.0%`** | **`0.0320`** |
 | **`1.7B v1.3 imatrix-Q4_K_M` (`1.05 GB`, mobile/iOS tier)** | `conversational_dev` (`56`) | **`92.9%`** | **`100.0%`** | `5.4%` | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | `0.0765` |
-| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0322`** |
-| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v0_dev` (`100`) | **`89.0%`** | **`100.0%`** | **`0.0%`** | **`97.5%`** | `2.5%` (**`0.0%`**) | `85.0%` | **`0.0339`** |
-| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0285`** |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0322`** |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `v0_dev` (`100`) | **`89.0%`** | **`100.0%`** | **`0.0%`** | **`97.5%`** | `2.5%` (**`0.0%`**) | `85.0%` | **`0.0339`** |
+| **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0285`** |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0009`** |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v0_dev` (`100`) | **`92.0%`** | `99.0%` | `5.3%` | **`100.0%`** | **`0.0%`** (`0.0%`) | `85.0%` | **`0.0133`** |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0382`** |
 
 Pre-built GGUF weights and calibrators on Hugging Face:
-- **Canonical GGUF weights (tagged `1.7b-v1.5`, `1.7b-v1.4`, and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B v1.5` mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
+- **Canonical GGUF weights (tagged `1.7b-v2.0`, `1.7b-v1.5`, `1.7b-v1.4`, and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B v2.0` Plan-First mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
 
 ---
 
