@@ -317,6 +317,36 @@ class TestHardenedPrivacyGate(unittest.TestCase):
         self.assertEqual([c.id for c in outcome.allowed_checks], ["c1"])
         self.assertEqual([c.id for c in outcome.blocked_checks], ["c2"])
 
+    def test_near_constant_feature_zeroed_to_prevent_ood_logit_explosion(self) -> None:
+        from offline_first_llm.calibration import fit_logistic_calibrator
+
+        rows = []
+        labels = []
+        for idx in range(40):
+            needs = idx % 2
+            rows.append(
+                {
+                    "offline_uncertainty": 0.9 if needs else 0.05,
+                    # Simulates Plan-First JSON prefix8_entropy ~ 2e-5 +/- 8e-6
+                    "prefix8_entropy": 2e-5 + (8e-6 if needs else -8e-6),
+                }
+            )
+            labels.append(needs)
+
+        cal = fit_logistic_calibrator(
+            feature_rows=rows,
+            labels=labels,
+            feature_names=("offline_uncertainty", "prefix8_entropy"),
+            l2_reg=0.01,
+        )
+        self.assertEqual(cal.stds[1], 1.0)
+        self.assertEqual(cal.weights[1], 0.0)
+        # Mobile GPU OOD prefix8_entropy = 0.05 must NOT flip a confident local draft
+        p_local = cal.predict_proba_from_features(
+            {"offline_uncertainty": 0.05, "prefix8_entropy": 0.05}
+        )
+        self.assertLess(p_local, 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

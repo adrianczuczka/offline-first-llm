@@ -318,15 +318,28 @@ def fit_logistic_calibrator(
     raw_x = [_vectorize(row, names) for row in feature_rows]
     y = [1.0 if int(lbl) > 0 else 0.0 for lbl in labels]
 
-    # Z-score standardization
+    # Z-score standardization with degenerate-feature guard:
+    # Near-constant features (e.g., prefix8_entropy on deterministic Plan-First
+    # JSON keys where sd ~ 1e-5) must not be amplified by 1/sd into spurious
+    # weights that explode out-of-distribution on mobile GPU backends.
+    min_feature_std = 1e-3
     means = [sum(raw_x[i][j] for i in range(n)) / n for j in range(d)]
     stds: list[float] = []
+    degenerate_cols: list[bool] = []
     for j in range(d):
         var = sum((raw_x[i][j] - means[j]) ** 2 for i in range(n)) / n
         sd = math.sqrt(var)
-        stds.append(sd if sd > 1e-8 else 1.0)
+        is_degenerate = sd < min_feature_std
+        degenerate_cols.append(is_degenerate)
+        stds.append(1.0 if is_degenerate else sd)
 
-    x_std = [[(raw_x[i][j] - means[j]) / stds[j] for j in range(d)] for i in range(n)]
+    x_std = [
+        [
+            0.0 if degenerate_cols[j] else (raw_x[i][j] - means[j]) / stds[j]
+            for j in range(d)
+        ]
+        for i in range(n)
+    ]
 
     # Parameter vector theta = [w_0, ..., w_{d-1}, bias]
     p_dim = d + 1
