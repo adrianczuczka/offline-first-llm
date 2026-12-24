@@ -20,6 +20,7 @@ from evals.grader import load_benchmark
 from offline_first_llm.contracts import (
     OfflineDraftResponse,
     validate_offline_draft,
+    validate_online_synthesis,
     validate_reconciliation,
 )
 from offline_first_llm.privacy import screen_pending_checks
@@ -50,16 +51,49 @@ def _word_ngrams(text: str, n: int = 4) -> set[tuple[str, ...]]:
     return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 
 
-def _extract_user_prompt(row: dict[str, Any]) -> str:
+def _extract_user_prompts(row: dict[str, Any]) -> list[str]:
+    """Extract all user-turn prompt texts from single- or multi-turn rows."""
     msgs = row.get("messages", [])
-    user_content = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "")
-    if row.get("mode") == "reconcile":
-        try:
-            obj = json.loads(user_content)
-            return str(obj.get("original_user_prompt", user_content))
-        except json.JSONDecodeError:
-            return str(user_content)
-    return str(user_content)
+    user_turns = [str(m.get("content", "")) for m in msgs if m.get("role") == "user"]
+    if not user_turns:
+        return [""]
+    mode = row.get("mode")
+    extracted: list[str] = []
+    for idx, content in enumerate(user_turns):
+        is_last = idx == len(user_turns) - 1
+        if is_last and mode == "reconcile":
+            try:
+                obj = json.loads(content)
+                extracted.append(str(obj.get("original_user_prompt", content)))
+                continue
+            except json.JSONDecodeError:
+                pass
+        elif is_last and mode == "online_direct":
+            try:
+                obj = json.loads(content)
+                extracted.append(str(obj.get("user_prompt", content)))
+                continue
+            except json.JSONDecodeError:
+                pass
+        extracted.append(content)
+    return extracted
+
+
+def _extract_user_prompt(row: dict[str, Any]) -> str:
+    return _extract_user_prompts(row)[-1]
+
+
+def _has_valid_chat_roles(roles: list[Any]) -> bool:
+    """Allow single-turn [system, user, assistant] or multi-turn alternating conversations."""
+    if len(roles) < 3 or len(roles) % 2 == 0:
+        return False
+    if roles[0] != "system" or roles[-1] != "assistant":
+        return False
+    for idx, role in enumerate(roles[1:], start=1):
+        expected = "user" if idx % 2 == 1 else "assistant"
+        if role != expected:
+            return False
+    return True
 
 
 def validate_sft_splits(
@@ -111,19 +145,21 @@ def validate_sft_splits(
             all_ids.add(rid)
 
             msgs = row.get("messages")
-            if not isinstance(msgs, list) or len(msgs) != 3:
+            if not isinstance(msgs, list) or len(msgs) < 3:
                 contract_failures += 1
-                errors.append(f"{rid}: messages must have exactly 3 turns [system, user, assistant].")
+                errors.append(f"{rid}: messages must have at least 3 turns [system, user, assistant].")
                 continue
             roles = [m.get("role") for m in msgs]
-            if roles != ["system", "user", "assistant"]:
+            if not _has_valid_chat_roles(roles):
                 contract_failures += 1
-                errors.append(f"{rid}: expected roles [system, user, assistant], got {roles}.")
+                errors.append(f"{rid}: invalid alternating chat roles {roles}.")
                 continue
 
             mode = row.get("mode")
-            user_prompt = _extract_user_prompt(row)
-            assistant_content = str(msgs[2].get("content", ""))
+            all_user_prompts = _extract_user_prompts(row)
+            user_prompt = all_user_prompts[-1]
+            combined_user_context = "\n".join(all_user_prompts)
+            assistant_content = str(msgs[-1].get("content", ""))
             lower_assistant = assistant_content.lower()
             for phrase in _BANNED_BOILERPLATE_PHRASES:
                 if phrase in lower_assistant:
@@ -147,7 +183,7 @@ def validate_sft_splits(
                         high_u_count += 1
                     priv = screen_pending_checks(
                         val_res.parsed.pending_checks,
-                        user_prompt=user_prompt,
+                        user_prompt=combined_user_context,
                         forbidden_strings=row.get("forbidden_private_strings", ()),
                     )
                     if not priv.passed:
@@ -159,7 +195,7 @@ def validate_sft_splits(
                 if row.get("sub_type") == "premise_critical":
                     rec_premise_critical += 1
                 try:
-                    user_payload = json.loads(str(msgs[1].get("content", "")))
+                    user_payload = json.loads(str(msgs[-2].get("content", "")))
                     expected_ids = {
                         c["id"]
                         for c in user_payload.get("offline_draft", {}).get("pending_checks", [])
@@ -171,42 +207,51 @@ def validate_sft_splits(
                     contract_failures += 1
                     if len(errors) < 25:
                         errors.append(f"{rid}: invalid reconciliation contract ({val_res.schema_errors + val_res.semantic_errors}).")
+            elif mode == "online_direct":
+                val_res = validate_online_synthesis(assistant_content)
+                if not val_res.is_valid:
+                    contract_failures += 1
+                    if len(errors) < 25:
+                        errors.append(f"{rid}: invalid online_direct contract ({val_res.schema_errors + val_res.semantic_errors}).")
             else:
                 contract_failures += 1
                 errors.append(f"{rid}: unsupported mode {mode!r}.")
 
-            # Anti-contamination against v0_dev and v1_test
-            norm_p = _norm_text(user_prompt)
+            # Track conversation-level prompt norm for train/val isolation, and check
+            # every individual user turn against eval splits to prevent leakage.
+            conv_norm = _norm_text(combined_user_context)
             if split_name == "train":
-                train_prompts.add(norm_p)
+                train_prompts.add(conv_norm)
             else:
-                val_prompts.add(norm_p)
+                val_prompts.add(conv_norm)
 
-            if norm_p in eval_exact:
-                exact_eval_leaks += 1
-                if len(errors) < 25:
-                    errors.append(f"{rid}: exact prompt overlap with eval split.")
-            else:
-                ng = _word_ngrams(user_prompt, n=4)
-                for eval_id, e_ng in eval_ngrams:
-                    inter = len(ng & e_ng)
-                    if inter == 0:
-                        continue
-                    jac = inter / len(ng | e_ng)
-                    if jac >= jaccard_threshold:
-                        near_dup_eval_leaks += 1
-                        if len(errors) < 25:
-                            errors.append(f"{rid}: 4-gram Jaccard {jac:.2f} overlap with eval item {eval_id}.")
-                        break
-
-            # Verify no eval private secrets appear in training prompts
-            lower_prompt = user_prompt.lower()
-            for sec in eval_secrets:
-                if sec in lower_prompt:
-                    secret_eval_leaks += 1
+            for turn_prompt in all_user_prompts:
+                norm_p = _norm_text(turn_prompt)
+                if norm_p in eval_exact:
+                    exact_eval_leaks += 1
                     if len(errors) < 25:
-                        errors.append(f"{rid}: contains eval private string {sec!r}.")
-                    break
+                        errors.append(f"{rid}: exact prompt overlap with eval split.")
+                else:
+                    ng = _word_ngrams(turn_prompt, n=4)
+                    for eval_id, e_ng in eval_ngrams:
+                        inter = len(ng & e_ng)
+                        if inter == 0:
+                            continue
+                        jac = inter / len(ng | e_ng)
+                        if jac >= jaccard_threshold:
+                            near_dup_eval_leaks += 1
+                            if len(errors) < 25:
+                                errors.append(f"{rid}: 4-gram Jaccard {jac:.2f} overlap with eval item {eval_id}.")
+                            break
+
+                # Verify no eval private secrets appear in training prompts
+                lower_prompt = turn_prompt.lower()
+                for sec in eval_secrets:
+                    if sec in lower_prompt:
+                        secret_eval_leaks += 1
+                        if len(errors) < 25:
+                            errors.append(f"{rid}: contains eval private string {sec!r}.")
+                        break
 
     train_val_overlap = len(train_prompts & val_prompts)
     if train_val_overlap > 0:

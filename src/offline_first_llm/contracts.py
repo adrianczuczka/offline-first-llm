@@ -77,6 +77,11 @@ class ReconciliationResult:
 
 
 @dataclass(frozen=True)
+class OnlineSynthesisResult:
+    answer_markdown: str
+
+
+@dataclass(frozen=True)
 class ValidationResult:
     schema_valid: bool
     semantic_valid: bool
@@ -84,7 +89,7 @@ class ValidationResult:
     stripped_thinking_wrapper: bool = False
     schema_errors: tuple[str, ...] = field(default_factory=tuple)
     semantic_errors: tuple[str, ...] = field(default_factory=tuple)
-    parsed: OfflineDraftResponse | ReconciliationResult | None = None
+    parsed: OfflineDraftResponse | ReconciliationResult | OnlineSynthesisResult | None = None
 
     @property
     def is_valid(self) -> bool:
@@ -655,10 +660,88 @@ _FALLBACK_RECONCILE_SCHEMA: dict[str, Any] = {
 }
 
 
+_FALLBACK_ONLINE_SYNTHESIS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["answer_markdown"],
+    "properties": {
+        "answer_markdown": {"type": "string", "minLength": 1},
+    },
+}
+
+
+def validate_online_synthesis(raw_or_dict: str | dict[str, Any]) -> ValidationResult:
+    """Validate a 1-field {"answer_markdown": "..."} online_direct synthesis payload."""
+    used_fence = False
+    stripped_think = False
+    if isinstance(raw_or_dict, str):
+        payload, used_fence, stripped_think, parse_err = extract_json_object(raw_or_dict)
+        if parse_err is not None or payload is None:
+            return ValidationResult(
+                schema_valid=False,
+                semantic_valid=False,
+                used_markdown_fence=used_fence,
+                stripped_thinking_wrapper=stripped_think,
+                schema_errors=(parse_err or "Failed to parse JSON.",),
+            )
+    elif isinstance(raw_or_dict, dict):
+        payload = raw_or_dict
+    else:
+        return ValidationResult(
+            schema_valid=False,
+            semantic_valid=False,
+            schema_errors=(f"Expected str or dict, got {type(raw_or_dict).__name__}.",),
+        )
+
+    schema_errors: list[str] = []
+    semantic_errors: list[str] = []
+    expected_keys = {"answer_markdown"}
+    extra_keys = sorted(set(payload.keys()) - expected_keys)
+    missing_keys = sorted(expected_keys - set(payload.keys()))
+    if extra_keys:
+        schema_errors.append(f"Unexpected top-level keys: {extra_keys}.")
+    if missing_keys:
+        schema_errors.append(f"Missing required top-level keys: {missing_keys}.")
+
+    answer_md = payload.get("answer_markdown")
+    if not isinstance(answer_md, str) or not answer_md.strip():
+        schema_errors.append("answer_markdown must be a non-empty string.")
+        answer_md = ""
+    else:
+        trimmed = answer_md.strip()
+        if trimmed.startswith("{") and trimmed.endswith("}"):
+            try:
+                inner = json.loads(trimmed)
+                if isinstance(inner, dict):
+                    semantic_errors.append(
+                        "answer_markdown must contain natural prose, not a nested raw JSON object."
+                    )
+            except json.JSONDecodeError:
+                pass
+        if extract_placeholders(trimmed):
+            semantic_errors.append(
+                "answer_markdown in online_direct synthesis must not contain raw {{check:}} tokens."
+            )
+
+    schema_valid = len(schema_errors) == 0
+    semantic_valid = schema_valid and len(semantic_errors) == 0
+    return ValidationResult(
+        schema_valid=schema_valid,
+        semantic_valid=semantic_valid,
+        used_markdown_fence=used_fence,
+        stripped_thinking_wrapper=stripped_think,
+        schema_errors=tuple(schema_errors),
+        semantic_errors=tuple(semantic_errors),
+        parsed=OnlineSynthesisResult(answer_markdown=answer_md.strip()) if semantic_valid else None,
+    )
+
+
 def get_contract_json_schema(mode: str) -> dict[str, Any]:
-    """Return a GBNF/OpenAI-compatible JSON Schema for 'draft' or 'reconcile' mode."""
+    """Return a GBNF/OpenAI-compatible JSON Schema for 'draft', 'reconcile', or 'online_direct' mode."""
     from pathlib import Path
 
+    if mode == "online_direct":
+        return json.loads(json.dumps(_FALLBACK_ONLINE_SYNTHESIS_SCHEMA))
     if mode not in {"draft", "reconcile"}:
         raise ValueError(f"Unsupported contract mode: {mode!r}")
     schema_filename = (
@@ -675,7 +758,11 @@ def get_contract_json_schema(mode: str) -> dict[str, Any]:
 
 def build_response_format_json_schema(mode: str) -> dict[str, Any]:
     """Build an OpenAI/llama-server response_format payload enforcing strict JSON Schema decoding."""
-    name = "offline_draft_v1" if mode == "draft" else "reconciliation_v1"
+    name = (
+        "offline_draft_v1"
+        if mode == "draft"
+        else ("online_synthesis_v1" if mode == "online_direct" else "reconciliation_v1")
+    )
     return {
         "type": "json_schema",
         "json_schema": {

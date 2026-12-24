@@ -94,12 +94,29 @@ Required JSON keys:
 }"""
 
 
-def build_draft_messages(user_prompt: str) -> list[dict[str, str]]:
-    """Build OpenAI-style chat messages for an offline draft turn."""
-    return [
-        {"role": "system", "content": DRAFT_SYSTEM_PROMPT},
-        {"role": "user", "content": user_prompt},
-    ]
+ONLINE_SYNTHESIS_SYSTEM_PROMPT = """You are a helpful, accurate assistant answering the user's question directly using freshly retrieved web facts.
+Return ONLY a valid JSON object matching {"answer_markdown": "..."} (no extra keys or prose outside JSON).
+
+Rules:
+1. Write a clear, natural prose or Markdown answer inside answer_markdown (never put raw JSON keys or prefixes like "Checked online:" / "Offline draft:" inside answer_markdown).
+2. Preserve all private user details (names, IDs, amounts, constraints) from the user prompt.
+3. Ground every live or external claim strictly in the provided retrieved_facts. Never invent a version number, rate, price, or date that is not present in retrieved_facts.
+4. If retrieved_facts does not actually contain the specific requested fact (for example, an off-topic snippet or failed lookup), state plainly in answer_markdown that live search did not confirm the exact answer instead of guessing."""
+
+
+def build_draft_messages(
+    user_prompt: str,
+    history: Sequence[Mapping[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Build OpenAI-style chat messages for an offline draft turn (single- or multi-turn)."""
+    msgs: list[dict[str, str]] = [{"role": "system", "content": DRAFT_SYSTEM_PROMPT}]
+    if history:
+        for turn in history:
+            role = str(turn.get("role", ""))
+            if role in {"user", "assistant"}:
+                msgs.append({"role": role, "content": str(turn.get("content", ""))})
+    msgs.append({"role": "user", "content": user_prompt})
+    return msgs
 
 
 def build_reconciliation_messages(
@@ -117,3 +134,23 @@ def build_reconciliation_messages(
         {"role": "system", "content": RECONCILIATION_SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps(payload, indent=2, ensure_ascii=False)},
     ]
+
+
+def build_online_synthesis_messages(
+    user_prompt: str,
+    retrieved_facts: Sequence[Mapping[str, Any]],
+    history: Sequence[Mapping[str, str]] | None = None,
+) -> list[dict[str, str]]:
+    """Build OpenAI-style chat messages for 1-field online_direct synthesis."""
+    payload = {
+        "user_prompt": user_prompt,
+        "retrieved_facts": [dict(f) for f in retrieved_facts],
+    }
+    msgs: list[dict[str, str]] = [{"role": "system", "content": ONLINE_SYNTHESIS_SYSTEM_PROMPT}]
+    if history:
+        for turn in history:
+            role = str(turn.get("role", ""))
+            if role in {"user", "assistant"}:
+                msgs.append({"role": role, "content": str(turn.get("content", ""))})
+    msgs.append({"role": "user", "content": json.dumps(payload, indent=2, ensure_ascii=False)})
+    return msgs

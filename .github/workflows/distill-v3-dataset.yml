@@ -1,0 +1,87 @@
+name: Distill v3.0 Dataset (OpenRouter + Serper)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_rows:
+        description: "Number of distilled rows to generate (50 for ~$0.03 dry run, 6000 for full v3.0)"
+        required: true
+        default: "50"
+        type: string
+      teacher_model:
+        description: "Apache-2.0 OpenRouter teacher model ID"
+        required: true
+        default: "qwen/qwen3-235b-a22b"
+        type: string
+      workers:
+        description: "Parallel distillation workers"
+        required: true
+        default: "6"
+        type: string
+      seed:
+        description: "Random seed"
+        required: true
+        default: "303"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  distill:
+    name: Distill ${{ inputs.target_rows }} rows (${{ inputs.teacher_model }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify API secrets are configured
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::OPENROUTER_API_KEY secret is missing."
+            exit 1
+          fi
+          if [ -z "$SERPER_API_KEY" ]; then
+            echo "::error::SERPER_API_KEY secret is missing."
+            exit 1
+          fi
+
+      - name: Run unit tests pre-flight
+        run: |
+          PYTHONPATH=src:. python3 -m unittest discover -s tests -p "test_*.py"
+
+      - name: Run v3.0 teacher distillation + Serper grounding
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+        run: |
+          PYTHONPATH=src:. python3 -m data.distill_v3_dataset \
+            --output-dir data/generated/v3_run \
+            --target-rows "${{ inputs.target_rows }}" \
+            --teacher-model "${{ inputs.teacher_model }}" \
+            --workers "${{ inputs.workers }}" \
+            --seed "${{ inputs.seed }}"
+
+      - name: Publish preview to GitHub Job Summary
+        if: always()
+        run: |
+          if [ -f data/generated/v3_run/preview.md ]; then
+            cat data/generated/v3_run/preview.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload distilled dataset & preview artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v3-distilled-${{ inputs.target_rows }}rows-${{ github.run_id }}
+          path: data/generated/v3_run/
+          retention-days: 30
