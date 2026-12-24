@@ -78,7 +78,7 @@ from offline_first_llm.prompts import (
 )
 
 DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
-DEFAULT_TEACHER_MODEL = "qwen/qwen3-235b-a22b"
+DEFAULT_TEACHER_MODEL = "qwen/qwen3.5-122b-a10b"
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 
 # Clean mobile-assistant voice guidance appended to teacher distillation calls only
@@ -225,15 +225,15 @@ class UsageStats:
                 self.rejected += 1
 
     def to_dict(self) -> dict[str, Any]:
-        # Approximate OpenRouter Qwen3-235B-A22B pricing (~$0.20/1M in, ~$0.60/1M out)
-        est_usd = (self.prompt_tokens / 1_000_000) * 0.20 + (
+        # Approximate OpenRouter Qwen3.5-122B-A10B pricing ($0.26/1M in, $2.08/1M out)
+        est_usd = (self.prompt_tokens / 1_000_000) * 0.26 + (
             self.completion_tokens / 1_000_000
-        ) * 0.60
+        ) * 2.08
         return {
             "teacher_calls": self.teacher_calls,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
-            "estimated_usd_qwen3_235b": round(est_usd, 4),
+            "estimated_usd": round(est_usd, 4),
             "serper_live_calls": self.serper_calls,
             "serper_cache_hits": self.serper_cache_hits,
             "accepted_rows": self.accepted,

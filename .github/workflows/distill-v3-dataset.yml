@@ -11,7 +11,7 @@ on:
       teacher_model:
         description: "Apache-2.0 OpenRouter teacher model ID"
         required: true
-        default: "qwen/qwen3-235b-a22b"
+        default: "qwen/qwen3.5-122b-a10b"
         type: string
       workers:
         description: "Parallel distillation workers"
