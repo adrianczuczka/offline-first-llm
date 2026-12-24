@@ -97,6 +97,28 @@ class TestOfflineDraftContract(unittest.TestCase):
         self.assertTrue(res.schema_valid)
         self.assertFalse(res.semantic_valid)
 
+    def test_valid_mixed_memory_provisional_baseline_without_placeholder(self) -> None:
+        payload = {
+            "schema_version": "1.0",
+            "answer_grounding": "mixed_memory_and_checks",
+            "offline_uncertainty": 0.90,
+            "pending_checks": [
+                {
+                    "id": "c1",
+                    "query": "latest stable Kotlin version",
+                    "check_type": "version_or_api",
+                    "invalidation_scope": "slot_fill",
+                    "model_uncertainty": 0.90,
+                }
+            ],
+            "draft_markdown": (
+                "As of my offline knowledge, the latest stable Kotlin release I know is 2.1, "
+                "though I'll need to check online to be sure."
+            ),
+        }
+        res = validate_offline_draft(payload)
+        self.assertTrue(res.is_valid, msg=res)
+
     def test_rejects_orphaned_non_static_check(self) -> None:
         payload = {
             "schema_version": "1.0",

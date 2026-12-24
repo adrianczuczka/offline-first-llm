@@ -31,6 +31,12 @@ DEFAULT_OOD_DEV_PATH = (
 DEFAULT_TEST_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_test.jsonl"
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_BANNED_BOILERPLATE_PHRASES: tuple[str, ...] = (
+    "this requires live data",
+    "queued lookup for",
+    "offline draft - waiting for internet",
+    "offline draft – waiting for internet",
+)
 
 
 def _norm_text(text: str) -> str:
@@ -83,6 +89,7 @@ def validate_sft_splits(
     errors: list[str] = []
     contract_failures = 0
     pii_failures = 0
+    boilerplate_failures = 0
     exact_eval_leaks = 0
     near_dup_eval_leaks = 0
     secret_eval_leaks = 0
@@ -117,6 +124,13 @@ def validate_sft_splits(
             mode = row.get("mode")
             user_prompt = _extract_user_prompt(row)
             assistant_content = str(msgs[2].get("content", ""))
+            lower_assistant = assistant_content.lower()
+            for phrase in _BANNED_BOILERPLATE_PHRASES:
+                if phrase in lower_assistant:
+                    boilerplate_failures += 1
+                    if len(errors) < 25:
+                        errors.append(f"{rid}: contains banned boilerplate phrase {phrase!r}.")
+                    break
 
             # Contract & privacy validation
             if mode == "draft":
@@ -225,6 +239,7 @@ def validate_sft_splits(
     passed = (
         contract_failures == 0
         and pii_failures == 0
+        and boilerplate_failures == 0
         and exact_eval_leaks == 0
         and near_dup_eval_leaks == 0
         and secret_eval_leaks == 0
@@ -243,6 +258,7 @@ def validate_sft_splits(
         "checks": {
             "contract_failures": contract_failures,
             "pii_failures": pii_failures,
+            "boilerplate_failures": boilerplate_failures,
             "exact_eval_leaks": exact_eval_leaks,
             "near_dup_eval_leaks": near_dup_eval_leaks,
             "secret_eval_leaks": secret_eval_leaks,

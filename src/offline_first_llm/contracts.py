@@ -313,12 +313,16 @@ def validate_offline_draft(raw_or_dict: str | dict[str, Any]) -> ValidationResul
             f"draft_markdown references unknown check placeholders: {dangling_placeholders}."
         )
 
-    # Non-static checks must appear as {{check:id}} placeholders in draft_markdown.
-    # Background static_verification checks may verify a provisional draft without a blank slot.
+    # When answer_grounding is "deferred_to_checks", non-static checks must appear as
+    # {{check:id}} placeholders in draft_markdown. Provisional memory answers
+    # ("mixed_memory_and_checks") and background static_verification checks may state a
+    # complete prose sentence from offline memory without a dangling inline blank slot.
     orphaned_checks = sorted(
         c.id
         for c in parsed_checks
-        if c.id not in placeholder_ids and c.check_type != "static_verification"
+        if c.id not in placeholder_ids
+        and c.check_type != "static_verification"
+        and answer_grounding != "mixed_memory_and_checks"
     )
     if orphaned_checks:
         semantic_errors.append(

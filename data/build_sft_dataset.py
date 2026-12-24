@@ -485,10 +485,15 @@ def _make_live_freshness_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
         if sc["check_type"] == "version_or_api" and baseline_info is not None:
             baseline_ver = baseline_info[0]
-            draft = (
-                f"As of my offline knowledge, a recent stable release is {baseline_ver}; "
-                f"verifying the latest version online: {{{{check:c1}}}}."
+            version_drafts = (
+                f"As of my offline knowledge, the latest stable release I know is {baseline_ver}, "
+                "though I'll need to check online to be sure.",
+                f"From my offline knowledge, the most recent stable version I know is {baseline_ver}, "
+                "but I'll check online to confirm whether a newer release is out.",
+                f"The latest release I'm aware of offline is {baseline_ver}; "
+                "I'll verify the current stable version once back online.",
             )
+            draft = version_drafts[idx % len(version_drafts)]
             grounding = "mixed_memory_and_checks"
         else:
             draft = f"The current {sc['slot_label']} is {{{{check:c1}}}}."
@@ -698,7 +703,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         return user_prompt, offline_draft, retrieved, target, "premise_critical"
 
     if bucket_pick < 13:
-        # Cutoff-dated version_or_api draft -> clean "Checked online: ..." update
+        # Cutoff-dated version_or_api draft -> concise standalone verified follow-up paragraph
         ver_items = list(VERSION_OFFLINE_BASELINES.items())
         slot_label, (baseline_ver, latest_ver, url) = ver_items[idx % len(ver_items)]
         query = f"{slot_label} release"
@@ -706,8 +711,8 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         offline_draft = {
             "schema_version": "1.0",
             "draft_markdown": (
-                f"As of my offline knowledge, a recent stable release is {baseline_ver}; "
-                f"verifying the latest version online: {{{{check:c1}}}}."
+                f"As of my offline knowledge, the latest stable release I know is {baseline_ver}, "
+                "though I'll need to check online to be sure."
             ),
             "answer_grounding": "mixed_memory_and_checks",
             "offline_uncertainty": 0.90,
@@ -732,10 +737,7 @@ def _make_reconciliation_row(rng: random.Random, idx: int) -> tuple[str, dict[st
         target = {
             "schema_version": "1.0",
             "status": "updated_slots",
-            "updated_markdown": (
-                f"Checked online: the {slot_label} is {latest_ver} "
-                f"(updated from offline baseline {baseline_ver})."
-            ),
+            "updated_markdown": f"The {slot_label} is {latest_ver}.",
             "changes": [
                 {
                     "check_id": "c1",

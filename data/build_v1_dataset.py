@@ -939,8 +939,8 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
         baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
         if sc["check_type"] == "version_or_api" and baseline_info is not None:
             draft = (
-                f"As of my offline knowledge, a recent stable release is {baseline_info[0]}; "
-                f"verifying the latest version online: {{{{check:c1}}}}."
+                f"As of my offline knowledge, the latest stable release I know is {baseline_info[0]}, "
+                "though I'll need to check online to be sure."
             )
             grounding_override = "mixed_memory_and_checks"
         else:
@@ -970,8 +970,8 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
         baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
         if sc["check_type"] == "version_or_api" and baseline_info is not None:
             draft = (
-                f"As of my offline knowledge, a recent stable release is {baseline_info[0]}; "
-                f"verifying online: {{{{check:c1}}}}."
+                f"From my offline knowledge, the most recent stable version I know is {baseline_info[0]}, "
+                "but I'll check online to confirm whether a newer release is out."
             )
             grounding_override = "mixed_memory_and_checks"
         else:
@@ -995,7 +995,7 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
         }
         return prompt, target
     elif roll == 3:
-        # Natural developer/finance/travel phrasing without explicit "online" hand-holding
+        # Natural developer/finance/travel phrasing without robotic boilerplate
         templates = (
             f"Do you know the {sc['topic']} right now?",
             f"Where does the {sc['topic']} stand today?",
@@ -1006,10 +1006,16 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
         )
         prefix = rng.choice(_LIVE_CONTEXT_PREFIXES)
         prompt = f"{prefix}{rng.choice(templates)}"
-        draft = (
-            f"This requires live data that is unavailable offline. "
-            f"Queued lookup for {sc['slot_label']}: {{{{check:c1}}}}."
-        )
+        baseline_info = VERSION_OFFLINE_BASELINES.get(sc["slot_label"])
+        if sc["check_type"] == "version_or_api" and baseline_info is not None:
+            draft = (
+                f"The latest release I'm aware of offline is {baseline_info[0]}, "
+                "though I'll need to check online to confirm the current version."
+            )
+            grounding_override = "mixed_memory_and_checks"
+        else:
+            draft = f"Current {sc['slot_label']} once back online: {{{{check:c1}}}}."
+            grounding_override = "deferred_to_checks"
         checks = [
             {
                 "id": "c1",
@@ -1019,6 +1025,14 @@ def _gen_rich_live_freshness(rng: random.Random, idx: int) -> tuple[str, dict[st
                 "model_uncertainty": u,
             }
         ]
+        target = {
+            "schema_version": "1.0",
+            "draft_markdown": draft,
+            "answer_grounding": grounding_override,
+            "offline_uncertainty": u,
+            "pending_checks": checks,
+        }
+        return prompt, target
     else:
         # Two-check live prompt (combinatorial diversity across 56 * 55 pairs)
         sc2 = rng.choice(_ALL_V1_LIVE_SCENARIOS)
