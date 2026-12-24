@@ -70,6 +70,9 @@ DEFAULT_CONV_DEV_PATH = (
 DEFAULT_V2_STATIC_DEV_PATH = (
     Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v2_static_dev.jsonl"
 )
+DEFAULT_V3_UX_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v3_ux_dev.jsonl"
+)
 
 # Reject prompts from general HF datasets that ask for live/temporal facts so replay stays pure_local.
 _LIVE_OR_TEMPORAL_RE = re.compile(
@@ -307,12 +310,13 @@ def _load_eval_filter_with_ood(
     ood_path: Path = DEFAULT_OOD_DEV_PATH,
     conv_path: Path = DEFAULT_CONV_DEV_PATH,
     v2_static_path: Path = DEFAULT_V2_STATIC_DEV_PATH,
+    v3_ux_path: Path = DEFAULT_V3_UX_DEV_PATH,
     test_path: Path = DEFAULT_TEST_PATH,
 ) -> tuple[set[str], list[set[tuple[str, ...]]], set[str]]:
     eval_exact: set[str] = set()
     eval_ngrams: list[set[tuple[str, ...]]] = []
     eval_secrets: set[str] = set()
-    for path in (dev_path, ood_path, conv_path, v2_static_path, test_path):
+    for path in (dev_path, ood_path, conv_path, v2_static_path, v3_ux_path, test_path):
         if not path.exists():
             continue
         for item in load_benchmark(path):

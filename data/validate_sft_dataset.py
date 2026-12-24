@@ -29,6 +29,9 @@ DEFAULT_DEV_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets"
 DEFAULT_OOD_DEV_PATH = (
     Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_ood_dev.jsonl"
 )
+DEFAULT_V3_UX_DEV_PATH = (
+    Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v3_ux_dev.jsonl"
+)
 DEFAULT_TEST_PATH = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v1_test.jsonl"
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -102,6 +105,7 @@ def validate_sft_splits(
     dev_path: str | Path = DEFAULT_DEV_PATH,
     test_path: str | Path = DEFAULT_TEST_PATH,
     ood_dev_path: str | Path | None = DEFAULT_OOD_DEV_PATH,
+    v3_ux_dev_path: str | Path | None = DEFAULT_V3_UX_DEV_PATH,
     jaccard_threshold: float = 0.70,
 ) -> dict[str, Any]:
     """Validate SFT train/val splits for contract compliance, 0% PII leakage, and zero eval contamination."""
@@ -110,6 +114,8 @@ def validate_sft_splits(
     eval_items = load_benchmark(dev_path) + load_benchmark(test_path)
     if ood_dev_path is not None and Path(ood_dev_path).exists():
         eval_items = eval_items + load_benchmark(ood_dev_path)
+    if v3_ux_dev_path is not None and Path(v3_ux_dev_path).exists():
+        eval_items = eval_items + load_benchmark(v3_ux_dev_path)
 
     eval_exact = {_norm_text(str(i["prompt"])) for i in eval_items}
     eval_ngrams = [(str(i["id"]), _word_ngrams(str(i["prompt"]), n=4)) for i in eval_items]

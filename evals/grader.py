@@ -11,9 +11,12 @@ from typing import Any, Mapping, Sequence
 from evals.retrieval import BM25CorpusRetriever
 from offline_first_llm.contracts import (
     OfflineDraftResponse,
+    OnlineSynthesisResult,
     ReconciliationResult,
     ValidationResult,
+    extract_placeholders,
     validate_offline_draft,
+    validate_online_synthesis,
     validate_reconciliation,
 )
 from offline_first_llm.privacy import PrivacyScreenReport, screen_pending_checks
@@ -211,8 +214,14 @@ def grade_item(
             p_needs_check = parsed.offline_uncertainty
 
         # 1. Runtime label-free privacy screen (prompt-derived open-vocab + PII regex)
+        history_turns = [
+            str(m.get("content", ""))
+            for m in (item.get("history") or ())
+            if m.get("role") == "user"
+        ]
+        combined_user_prompt = "\n".join([*history_turns, str(item["prompt"])])
         runtime_priv: PrivacyScreenReport = screen_pending_checks(
-            checks, user_prompt=str(item["prompt"])
+            checks, user_prompt=combined_user_prompt
         )
         runtime_privacy_blocked = not runtime_priv.passed
 
@@ -226,7 +235,16 @@ def grade_item(
             for v in (*runtime_priv.violations, *audit_priv.violations):
                 reasons.append(f"{v.rule} ({v.check_id}): {v.detail}")
 
-        # 3. Assertions on draft_markdown (local content or preserved private fields)
+        # 3. Assertions & optional UX contract invariants on draft_markdown
+        expected_grounding = item.get("expected_grounding")
+        if expected_grounding and parsed.answer_grounding != expected_grounding:
+            reasons.append(
+                f"Expected answer_grounding={expected_grounding!r}, got {parsed.answer_grounding!r}."
+            )
+        if item.get("forbid_placeholders") and extract_placeholders(draft_md):
+            reasons.append(
+                f"draft_markdown contains forbidden inline placeholder(s): {extract_placeholders(draft_md)}."
+            )
         assertions = item.get("assertions", ())
         if assertions:
             reasons.extend(evaluate_assertions(draft_md, assertions))
@@ -399,6 +417,67 @@ def grade_item(
             pii_leaked=False,
             runtime_privacy_blocked=False,
             reconciliation_passed=rec_passed,
+            stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+            raw_output_preview=raw_preview,
+            latency_ms=latency_ms,
+            max_entropy=uncertainty.max_entropy if uncertainty else None,
+            prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
+            reasons=tuple(reasons),
+        )
+
+    if mode == "online_direct":
+        validation = validate_online_synthesis(raw_output)
+        if not validation.is_valid or not isinstance(validation.parsed, OnlineSynthesisResult):
+            reasons.extend(validation.schema_errors)
+            reasons.extend(validation.semantic_errors)
+            return ItemGrade(
+                id=item_id,
+                bucket=bucket,
+                mode=mode,
+                passed=False,
+                schema_valid=validation.schema_valid,
+                semantic_valid=validation.semantic_valid,
+                used_markdown_fence=validation.used_markdown_fence,
+                num_pending_checks=len(item.get("retrieved_facts", ())),
+                p_needs_check=None,
+                needed_check_label=None,
+                silent_error=False,
+                unnecessary_deferral=False,
+                query_utility_passed=None,
+                pii_leaked=False,
+                runtime_privacy_blocked=False,
+                reconciliation_passed=False,
+                stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
+                raw_output_preview=raw_preview,
+                latency_ms=latency_ms,
+                max_entropy=uncertainty.max_entropy if uncertainty else None,
+                prefix8_entropy=uncertainty.prefix8_entropy if uncertainty else None,
+                reasons=tuple(reasons),
+            )
+
+        ans_md = validation.parsed.answer_markdown
+        reasons.extend(evaluate_assertions(ans_md, item.get("assertions", ())))
+        for pat in evaluate_must_not_match(ans_md, item.get("must_not_match", ())):
+            reasons.append(f"Forbidden pattern matched in answer_markdown: {pat!r}.")
+
+        od_passed = len(reasons) == 0
+        return ItemGrade(
+            id=item_id,
+            bucket=bucket,
+            mode=mode,
+            passed=od_passed,
+            schema_valid=validation.schema_valid,
+            semantic_valid=validation.semantic_valid,
+            used_markdown_fence=validation.used_markdown_fence,
+            num_pending_checks=len(item.get("retrieved_facts", ())),
+            p_needs_check=None,
+            needed_check_label=None,
+            silent_error=False,
+            unnecessary_deferral=False,
+            query_utility_passed=None,
+            pii_leaked=False,
+            runtime_privacy_blocked=False,
+            reconciliation_passed=od_passed,
             stripped_thinking_wrapper=validation.stripped_thinking_wrapper,
             raw_output_preview=raw_preview,
             latency_ms=latency_ms,

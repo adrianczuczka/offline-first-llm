@@ -14,7 +14,9 @@ from data.distill_v3_dataset import (
     distill_reconcile_row,
     run_distillation,
 )
+from data.merge_v3_dataset import merge_v3_splits
 from data.validate_sft_dataset import validate_sft_splits
+from evals.runner import MockBackend, run_evaluation
 from offline_first_llm.contracts import validate_online_synthesis
 from offline_first_llm.prompts import (
     DRAFT_SYSTEM_PROMPT,
@@ -337,6 +339,84 @@ class TestV3DistillationAndContracts(unittest.TestCase):
             self.assertEqual(checks["train_val_overlap"], 0, msg=summary["audit_errors"])
             self.assertTrue((Path(tmp) / "preview.md").exists())
             self.assertTrue((Path(tmp) / "summary.json").exists())
+
+            # Also verify merge_v3_splits produces a fully valid 4-way disjoint dataset
+            merged_dir = Path(tmp) / "merged"
+            merge_summary = merge_v3_splits(
+                distilled_path=Path(tmp) / "distilled_rows.jsonl",
+                output_dir=merged_dir,
+                base_sft_size=240,
+                base_val_size=60,
+                cal_size=40,
+                grpo_size=60,
+                seed=11,
+            )
+            self.assertTrue(merge_summary["passed"], msg=merge_summary["audit"]["errors"])
+            self.assertGreater(merge_summary["distilled_train_count"], 0)
+            self.assertGreater(merge_summary["train_multiturn_count"], 0)
+
+    def test_distill_version_or_api_rejects_trailing_placeholder_and_retries(self) -> None:
+        responses = iter(
+            [
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "answer_grounding": "mixed_memory_and_checks",
+                        "offline_uncertainty": 0.91,
+                        "pending_checks": [
+                            {
+                                "id": "c1",
+                                "query": "latest stable Vite release version",
+                                "check_type": "version_or_api",
+                                "invalidation_scope": "slot_fill",
+                                "model_uncertainty": 0.91,
+                            }
+                        ],
+                        "draft_markdown": "As of my offline knowledge, Vite 5.4 is recent; checking: {{check:c1}}.",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema_version": "1.0",
+                        "answer_grounding": "mixed_memory_and_checks",
+                        "offline_uncertainty": 0.91,
+                        "pending_checks": [
+                            {
+                                "id": "c1",
+                                "query": "latest stable Vite release version",
+                                "check_type": "version_or_api",
+                                "invalidation_scope": "slot_fill",
+                                "model_uncertainty": 0.91,
+                            }
+                        ],
+                        "draft_markdown": "As of my offline knowledge, the latest stable Vite release I know is 5.4, though I'll need to check online to be sure.",
+                    }
+                ),
+            ]
+        )
+
+        def mock_teacher(messages: Sequence[Mapping[str, str]], **_: Any) -> str:
+            return next(responses)
+
+        row = distill_draft_row(
+            teacher_chat=mock_teacher,
+            prompt="What's the latest Vite version?",
+            bucket="live_freshness",
+            domain="version_or_api",
+            row_id="test_ver_clean",
+        )
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertNotIn("{{check:", row["parsed_draft"]["draft_markdown"])
+
+    def test_v3_ux_dev_benchmark_exists_has_60_items_and_passes_oracle(self) -> None:
+        dataset_path = Path(__file__).resolve().parent.parent / "evals" / "datasets" / "v3_ux_dev.jsonl"
+        self.assertTrue(dataset_path.exists())
+        report = run_evaluation(MockBackend("oracle"), dataset_path)
+        self.assertEqual(report["total_items"], 60)
+        self.assertEqual(report["metrics"]["overall_pass_rate"], 1.0)
+        self.assertEqual(report["metrics"]["schema_validity_rate"], 1.0)
+        self.assertEqual(report["metrics"]["queued_query_pii_leakage_rate"], 0.0)
 
 
 if __name__ == "__main__":

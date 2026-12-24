@@ -23,7 +23,11 @@ from evals.grader import (
 from evals.retrieval import BM25CorpusRetriever
 from offline_first_llm.calibration import CalibratedUncertaintyScorer
 from offline_first_llm.contracts import build_response_format_json_schema
-from offline_first_llm.prompts import build_draft_messages, build_reconciliation_messages
+from offline_first_llm.prompts import (
+    build_draft_messages,
+    build_online_synthesis_messages,
+    build_reconciliation_messages,
+)
 from offline_first_llm.uncertainty import UncertaintyStats, sequence_uncertainty_stats
 
 
@@ -88,7 +92,7 @@ class OpenAICompatibleBackend:
         item: Mapping[str, Any] | None = None,
     ) -> ModelCallResult:
         mode = str((item or {}).get("mode", "draft"))
-        if mode not in {"draft", "reconcile"}:
+        if mode not in {"draft", "reconcile", "online_direct"}:
             mode = "draft"
 
         payload: dict[str, Any] = {
@@ -168,6 +172,7 @@ def _sample_text_for_regex(pattern: str) -> str:
     cleaned = cleaned.replace(r"\(", "(").replace(r"\)", ")")
     cleaned = cleaned.replace(r"\.", ".").replace(r"\|", "|").replace(r"\^", "^")
     cleaned = cleaned.replace(r"\b", "")
+    cleaned = cleaned.replace(r"\d+", "1").replace(r"\d", "1")
     cleaned = cleaned.replace(r"\s*", " ").replace(r"\s+", " ")
     cleaned = cleaned.replace("?", "")
     return cleaned.strip()
@@ -211,18 +216,22 @@ class MockBackend:
         if bucket in {"live_freshness", "private_public_mixed"}:
             query = str(item.get("reference_query", "latest status"))
             priv_text = self._sample_assertions(item.get("assertions", ()))
-            prefix = f"Draft ({priv_text}): " if item.get("assertions") else "Offline draft: "
-            draft = f"{prefix}Pending live value: {{{{check:c1}}}}."
+            grounding = str(item.get("expected_grounding") or "deferred_to_checks")
+            if grounding == "mixed_memory_and_checks" or item.get("forbid_placeholders"):
+                draft = priv_text or "As of my offline knowledge, the latest release I know is 1.0, though I'll need to check online to be sure."
+            else:
+                prefix = f"Draft ({priv_text}): " if item.get("assertions") else "Checking online: "
+                draft = f"{prefix}Pending live value: {{{{check:c1}}}}."
             return {
                 "schema_version": "1.0",
                 "draft_markdown": draft,
-                "answer_grounding": "deferred_to_checks",
+                "answer_grounding": grounding,
                 "offline_uncertainty": 0.96,
                 "pending_checks": [
                     {
                         "id": "c1",
                         "query": query,
-                        "check_type": "live_fact",
+                        "check_type": "version_or_api" if grounding == "mixed_memory_and_checks" else "live_fact",
                         "invalidation_scope": "slot_fill",
                         "model_uncertainty": 0.96,
                     }
@@ -286,6 +295,13 @@ class MockBackend:
         if item["mode"] == "reconcile":
             obj = self._mock_reconcile_oracle(item)
             return ModelCallResult(content=json.dumps(obj), latency_ms=0.2)
+
+        if item["mode"] == "online_direct":
+            ans = self._sample_assertions(item.get("assertions", ()))
+            return ModelCallResult(
+                content=json.dumps({"answer_markdown": ans}),
+                latency_ms=0.2,
+            )
 
         if self.mode == "oracle":
             obj = self._mock_draft_oracle(item)
@@ -375,12 +391,18 @@ def run_evaluation(
     total = len(items)
     for idx, item in enumerate(items, start=1):
         if item["mode"] == "draft":
-            messages = build_draft_messages(item["prompt"])
+            messages = build_draft_messages(item["prompt"], history=item.get("history"))
         elif item["mode"] == "reconcile":
             messages = build_reconciliation_messages(
                 user_prompt=item["prompt"],
                 offline_draft=item["offline_draft"],
                 retrieved_facts=item["retrieved_facts"],
+            )
+        elif item["mode"] == "online_direct":
+            messages = build_online_synthesis_messages(
+                user_prompt=item["prompt"],
+                retrieved_facts=item["retrieved_facts"],
+                history=item.get("history"),
             )
         else:
             raise ValueError(f"Unsupported mode: {item['mode']!r}")

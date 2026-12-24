@@ -4,19 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       target_rows:
-        description: "Number of distilled rows to generate (50 for ~$0.03 dry run, 6000 for full v3.0)"
+        description: "Number of distilled rows to generate (50 for ~$0.03 dry run, 3500 for full v3.0)"
         required: true
-        default: "50"
+        default: "3500"
         type: string
       teacher_model:
         description: "Apache-2.0 OpenRouter teacher model ID"
         required: true
         default: "qwen/qwen3.5-122b-a10b"
         type: string
+      max_serper_calls:
+        description: "Hard cap on live Serper Google queries to protect free-tier quota"
+        required: true
+        default: "1400"
+        type: string
       workers:
         description: "Parallel distillation workers"
         required: true
-        default: "6"
+        default: "8"
         type: string
       seed:
         description: "Random seed"
@@ -68,6 +73,7 @@ jobs:
             --output-dir data/generated/v3_run \
             --target-rows "${{ inputs.target_rows }}" \
             --teacher-model "${{ inputs.teacher_model }}" \
+            --max-serper-calls "${{ inputs.max_serper_calls }}" \
             --workers "${{ inputs.workers }}" \
             --seed "${{ inputs.seed }}"
 

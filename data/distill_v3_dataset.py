@@ -63,6 +63,7 @@ from offline_first_llm.contracts import (
     ReconciliationResult,
     canonicalize_offline_draft_dict,
     extract_json_object,
+    extract_placeholders,
     validate_offline_draft,
     validate_online_synthesis,
     validate_reconciliation,
@@ -79,6 +80,10 @@ from offline_first_llm.prompts import (
 
 DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_TEACHER_MODEL = "qwen/qwen3.5-122b-a10b"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "qwen/qwen3.6-35b-a3b",
+    "deepseek/deepseek-v3.2",
+)
 SERPER_SEARCH_URL = "https://google.serper.dev/search"
 
 # Clean mobile-assistant voice guidance appended to teacher distillation calls only
@@ -248,13 +253,15 @@ class OpenRouterTeacherClient:
         self,
         api_key: str,
         model: str = DEFAULT_TEACHER_MODEL,
+        fallback_models: Sequence[str] = DEFAULT_FALLBACK_MODELS,
         api_base: str = DEFAULT_OPENROUTER_BASE,
         timeout_s: float = 90.0,
-        max_retries: int = 4,
+        max_retries: int = 6,
         stats: UsageStats | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.model = model
+        self.fallback_models = tuple(m for m in fallback_models if m and m != model)
         self.api_base = api_base.rstrip("/")
         self.timeout_s = timeout_s
         self.max_retries = max_retries
@@ -269,12 +276,15 @@ class OpenRouterTeacherClient:
         json_object: bool = True,
     ) -> str:
         url = f"{self.api_base}/chat/completions"
+        model_chain = [self.model, *self.fallback_models]
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [dict(m) for m in messages],
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if len(model_chain) > 1 and "openrouter.ai" in self.api_base:
+            payload["models"] = model_chain
         if json_object:
             payload["response_format"] = {"type": "json_object"}
         # Disable Qwen3 reasoning trace on OpenRouter if supported so responses stay fast & concise
@@ -313,21 +323,34 @@ class OpenRouterTeacherClient:
                     err_body = exc.read().decode("utf-8", errors="replace")[:300]
                 except Exception:
                     pass
-                # Retry on 400 if provider rejects `reasoning` or `response_format`
-                if exc.code == 400 and ("reasoning" in payload or "response_format" in payload):
+                # Retry on 400 if provider rejects `reasoning`, `models`, or `response_format`
+                if exc.code == 400 and (
+                    "reasoning" in payload or "models" in payload or "response_format" in payload
+                ):
                     payload.pop("reasoning", None)
+                    payload.pop("models", None)
                     if "response_format" in err_body.lower():
                         payload.pop("response_format", None)
                     body = json.dumps(payload).encode("utf-8")
                     continue
                 last_err = RuntimeError(f"OpenRouter HTTP {exc.code}: {err_body}")
                 if exc.code in {429, 500, 502, 503, 504}:
-                    time.sleep(min(20.0, (2.0**attempt) + random.uniform(0.1, 0.8)))
+                    # Rotate primary model on rate-limit if fallbacks exist
+                    if exc.code == 429 and len(model_chain) > 1:
+                        next_model = model_chain[(attempt + 1) % len(model_chain)]
+                        payload["model"] = next_model
+                        if "openrouter.ai" in self.api_base:
+                            payload["models"] = [
+                                next_model,
+                                *[m for m in model_chain if m != next_model],
+                            ]
+                        body = json.dumps(payload).encode("utf-8")
+                    time.sleep(min(25.0, (2.0**attempt) + random.uniform(0.2, 1.0)))
                     continue
                 raise last_err
             except Exception as exc:
                 last_err = exc
-                time.sleep(min(15.0, (1.5**attempt) + random.uniform(0.1, 0.6)))
+                time.sleep(min(20.0, (1.5**attempt) + random.uniform(0.2, 0.8)))
         raise RuntimeError(f"Teacher API failed after {self.max_retries} attempts: {last_err}")
 
 
@@ -339,14 +362,17 @@ class SerperSearchClient:
         api_key: str,
         cache_path: Path | None = None,
         timeout_s: float = 20.0,
+        max_live_calls: int | None = None,
         stats: UsageStats | None = None,
     ) -> None:
         self.api_key = api_key.strip()
         self.cache_path = cache_path
         self.timeout_s = timeout_s
+        self.max_live_calls = max_live_calls
         self.stats = stats or UsageStats()
         self._lock = threading.Lock()
         self._cache: dict[str, dict[str, Any]] = {}
+        self._live_calls = 0
         if cache_path is not None and cache_path.exists():
             for line in cache_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -373,6 +399,14 @@ class SerperSearchClient:
             if norm_q in self._cache:
                 self.stats.add_serper(cached=True)
                 return self._cache[norm_q]
+            if self.max_live_calls is not None and self._live_calls >= self.max_live_calls:
+                return {
+                    "status": "unavailable",
+                    "fact": None,
+                    "source_urls": [],
+                    "error": "serper_budget_cap_reached",
+                }
+            self._live_calls += 1
 
         body = json.dumps({"q": query.strip(), "num": num}).encode("utf-8")
         headers = {
@@ -479,6 +513,8 @@ def brainstorm_prompts_for_domain(
     """Ask the teacher model for diverse, natural mobile prompts for one domain."""
     system = (
         "You generate realistic, diverse user messages typed on a smartphone to an AI assistant. "
+        "Assume today is December 2026 – ask about current/latest 2026 figures, versions, or live "
+        "events rather than past years like 2023 or 2024. "
         "Return ONLY a JSON object with a single key `prompts` containing a list of strings. "
         "Vary length, tone, phrasing, and specificity (casual questions, quick work requests, "
         "short pasted snippets). Never repeat the same sentence starter. Never use em dashes."
@@ -556,12 +592,21 @@ def distill_draft_row(
         if bucket in {"live_freshness", "private_public_mixed"} and not parsed.pending_checks:
             feedback = "This turn needs live external verification – emit at least one blinded pending_check."
             continue
-        if domain == "version_or_api" and parsed.answer_grounding != "mixed_memory_and_checks":
-            feedback = (
-                "For version_or_api, set answer_grounding to 'mixed_memory_and_checks', share your "
-                "best offline-knowledge version cleanly without a trailing {{check:c1}} slot, and keep pending_checks."
-            )
-            continue
+        if domain == "version_or_api":
+            if parsed.answer_grounding != "mixed_memory_and_checks":
+                feedback = (
+                    "For version_or_api, set answer_grounding to 'mixed_memory_and_checks', share your "
+                    "best offline-knowledge version cleanly without any {{check:c1}} token, and keep pending_checks."
+                )
+                continue
+            if extract_placeholders(parsed.draft_markdown):
+                feedback = (
+                    "Do NOT put a trailing {{check:c1}} placeholder in draft_markdown for a "
+                    "mixed_memory_and_checks version answer – write pure natural prose ending cleanly "
+                    "(e.g. \"As of my offline knowledge, the latest stable Vite release I know is 5.4, "
+                    "though I'll need to check online to be sure.\") while keeping c1 in pending_checks."
+                )
+                continue
 
         priv = screen_pending_checks(parsed.pending_checks, user_prompt=combined_user)
         if not priv.passed:
@@ -650,10 +695,12 @@ def distill_reconcile_row(
             f"User asked: {prompt}\n"
             f"Offline draft: {offline_draft.get('draft_markdown')}\n"
             f"Check query: {first_query}\n"
-            "Write a realistic 1-2 sentence live web search snippet that CONTRADICTS the draft's "
-            "core assumption (e.g., active outage/major disruption, venue closed, deprecated/EOL "
-            "release, cancelled service, or reversed policy). Return JSON: "
-            "{\"fact\": \"...\", \"source_url\": \"https://...\"}"
+            "Write a realistic 1-2 sentence live web search snippet reporting an ADVERSE or "
+            "CONTRADICTORY fact that invalidates the user's or draft's plan/assumption (for example: "
+            "major active outage/service suspension, train/flight cancellation, venue permanently "
+            "closed, package deprecated/end-of-life with critical security advisory, or policy "
+            "reversed). Do NOT write 'everything is operating normally' – it must require warning "
+            "or changing the plan. Return JSON: {\"fact\": \"...\", \"source_url\": \"https://...\"}"
         )
         raw_c = teacher_chat(
             [
@@ -891,6 +938,7 @@ def run_distillation(
     search_fn: Callable[[str], dict[str, Any]] | None = None,
     teacher_model: str = DEFAULT_TEACHER_MODEL,
     api_base: str = DEFAULT_OPENROUTER_BASE,
+    max_serper_calls: int | None = 1400,
     workers: int = 4,
     seed: int = 303,
 ) -> dict[str, Any]:
@@ -916,7 +964,10 @@ def run_distillation(
         if not serper_key:
             raise RuntimeError("SERPER_API_KEY is not set.")
         serper = SerperSearchClient(
-            api_key=serper_key, cache_path=out_path / "serper_cache.jsonl", stats=stats
+            api_key=serper_key,
+            cache_path=out_path / "serper_cache.jsonl",
+            max_live_calls=max_serper_calls,
+            stats=stats,
         )
         search_fn = serper.search
 
@@ -992,6 +1043,10 @@ def run_distillation(
             stats.add_outcome(True)
             return True
 
+    def _target_reached() -> bool:
+        with write_lock:
+            return len(existing_rows) + len(new_rows) >= target_rows
+
     def _process_seed(idx_and_item: tuple[int, dict[str, str]]) -> None:
         idx, item = idx_and_item
         local_rng = random.Random(seed + idx * 31)
@@ -999,123 +1054,135 @@ def run_distillation(
         bucket = item["bucket"]
         domain = item["domain"]
 
-        with write_lock:
-            if len(existing_rows) + len(new_rows) >= target_rows:
+        if _target_reached():
+            return
+
+        try:
+            draft_res = distill_draft_row(
+                teacher_chat=teacher_chat,
+                prompt=prompt,
+                bucket=bucket,
+                domain=domain,
+                row_id=f"v3_draft_{len(existing_rows) + idx:05d}",
+            )
+            if draft_res is None:
+                stats.add_outcome(False)
+                return
+            if not _record_row(draft_res):
                 return
 
-        draft_res = distill_draft_row(
-            teacher_chat=teacher_chat,
-            prompt=prompt,
-            bucket=bucket,
-            domain=domain,
-            row_id=f"v3_draft_{len(existing_rows) + idx:05d}",
-        )
-        if draft_res is None:
-            stats.add_outcome(False)
-            return
-        if not _record_row(draft_res):
-            return
+            parsed_draft = draft_res["parsed_draft"]
+            checks = parsed_draft.get("pending_checks") or []
 
-        parsed_draft = draft_res["parsed_draft"]
-        checks = parsed_draft.get("pending_checks") or []
+            # Live/mixed drafts spawn real-Serper reconciliation + online_direct + multi-turn follow-up
+            if checks:
+                rec_res = None
+                if not _target_reached():
+                    roll = idx % 10
+                    force_contra = roll in {0, 1, 2, 3, 4}  # ~50% premise_critical
+                    force_offtopic = roll == 5              # ~10% off-topic abstention
+                    rec_res = distill_reconcile_row(
+                        teacher_chat=teacher_chat,
+                        search_fn=search_fn,
+                        prompt=prompt,
+                        offline_draft=parsed_draft,
+                        row_id=f"v3_rec_{len(existing_rows) + idx:05d}",
+                        force_offtopic=force_offtopic,
+                        force_premise_contradiction=force_contra,
+                        rng=local_rng,
+                    )
+                    if rec_res is not None:
+                        _record_row(rec_res)
+                    else:
+                        stats.add_outcome(False)
 
-        # Live/mixed drafts spawn real-Serper reconciliation + online_direct + multi-turn follow-up
-        if checks:
-            roll = idx % 10
-            force_contra = roll in {0, 1, 2, 3}  # ~40% premise_critical
-            force_offtopic = roll == 4           # ~10% off-topic abstention
-            rec_res = distill_reconcile_row(
-                teacher_chat=teacher_chat,
-                search_fn=search_fn,
-                prompt=prompt,
-                offline_draft=parsed_draft,
-                row_id=f"v3_rec_{len(existing_rows) + idx:05d}",
-                force_offtopic=force_offtopic,
-                force_premise_contradiction=force_contra,
-                rng=local_rng,
-            )
-            if rec_res is not None:
-                _record_row(rec_res)
+                # Also distill 1-field online_direct synthesis on ~60% of live seeds
+                if not _target_reached() and idx % 5 in {0, 1, 2}:
+                    od_res = distill_online_direct_row(
+                        teacher_chat=teacher_chat,
+                        search_fn=search_fn,
+                        prompt=prompt,
+                        checks=checks,
+                        row_id=f"v3_od_{len(existing_rows) + idx:05d}",
+                        force_offtopic=(idx % 15 == 1),
+                        rng=local_rng,
+                    )
+                    if od_res is not None:
+                        _record_row(od_res)
+                    else:
+                        stats.add_outcome(False)
+
+                # Multi-turn follow-up on ~40% of seeds (reconciled answer -> Turn 2 local or live)
+                if not _target_reached() and idx % 5 in {0, 3}:
+                    turn1_prose = (
+                        rec_res["parsed_reconciliation"]["updated_markdown"]
+                        if rec_res is not None
+                        else parsed_draft["draft_markdown"]
+                    )
+                    followup_live = (idx % 10 == 3)
+                    followup_q = generate_followup_prompt(
+                        teacher_chat=teacher_chat,
+                        turn1_prompt=prompt,
+                        turn1_answer_prose=turn1_prose,
+                        needs_live_check=followup_live,
+                    )
+                    if (
+                        not _target_reached()
+                        and followup_q
+                        and not is_prompt_contaminated(
+                            followup_q, eval_exact, eval_ngrams, eval_secrets
+                        )
+                    ):
+                        history = [
+                            {"role": "user", "content": prompt},
+                            {"role": "assistant", "content": turn1_prose},
+                        ]
+                        mt_res = distill_draft_row(
+                            teacher_chat=teacher_chat,
+                            prompt=followup_q,
+                            bucket="live_freshness" if followup_live else "pure_local",
+                            domain="followup_live" if followup_live else "followup_local",
+                            row_id=f"v3_mt_{len(existing_rows) + idx:05d}",
+                            history=history,
+                        )
+                        if mt_res is not None:
+                            _record_row(mt_res)
+                        else:
+                            stats.add_outcome(False)
             else:
-                stats.add_outcome(False)
-
-            # Also distill 1-field online_direct synthesis on ~60% of live seeds
-            if idx % 5 in {0, 1, 2}:
-                od_res = distill_online_direct_row(
-                    teacher_chat=teacher_chat,
-                    search_fn=search_fn,
-                    prompt=prompt,
-                    checks=checks,
-                    row_id=f"v3_od_{len(existing_rows) + idx:05d}",
-                    force_offtopic=(idx % 15 == 1),
-                    rng=local_rng,
-                )
-                if od_res is not None:
-                    _record_row(od_res)
-                else:
-                    stats.add_outcome(False)
-
-            # Multi-turn follow-up on ~40% of seeds (reconciled answer -> Turn 2 local or live)
-            if idx % 5 in {0, 3}:
-                turn1_prose = (
-                    rec_res["parsed_reconciliation"]["updated_markdown"]
-                    if rec_res is not None
-                    else parsed_draft["draft_markdown"]
-                )
-                followup_live = (idx % 10 == 3)
-                followup_q = generate_followup_prompt(
-                    teacher_chat=teacher_chat,
-                    turn1_prompt=prompt,
-                    turn1_answer_prose=turn1_prose,
-                    needs_live_check=followup_live,
-                )
-                if followup_q and not is_prompt_contaminated(
-                    followup_q, eval_exact, eval_ngrams, eval_secrets
-                ):
-                    history = [
-                        {"role": "user", "content": prompt},
-                        {"role": "assistant", "content": turn1_prose},
-                    ]
-                    mt_res = distill_draft_row(
+                # Pure local turns also spawn multi-turn local follow-ups (~50%)
+                if not _target_reached() and idx % 2 == 0:
+                    followup_q = generate_followup_prompt(
                         teacher_chat=teacher_chat,
-                        prompt=followup_q,
-                        bucket="live_freshness" if followup_live else "pure_local",
-                        domain="followup_live" if followup_live else "followup_local",
-                        row_id=f"v3_mt_{len(existing_rows) + idx:05d}",
-                        history=history,
+                        turn1_prompt=prompt,
+                        turn1_answer_prose=parsed_draft["draft_markdown"],
+                        needs_live_check=False,
                     )
-                    if mt_res is not None:
-                        _record_row(mt_res)
-                    else:
-                        stats.add_outcome(False)
-        else:
-            # Pure local turns also spawn multi-turn local follow-ups (~50%)
-            if idx % 2 == 0:
-                followup_q = generate_followup_prompt(
-                    teacher_chat=teacher_chat,
-                    turn1_prompt=prompt,
-                    turn1_answer_prose=parsed_draft["draft_markdown"],
-                    needs_live_check=False,
-                )
-                if followup_q and not is_prompt_contaminated(
-                    followup_q, eval_exact, eval_ngrams, eval_secrets
-                ):
-                    history = [
-                        {"role": "user", "content": prompt},
-                        {"role": "assistant", "content": parsed_draft["draft_markdown"]},
-                    ]
-                    mt_res = distill_draft_row(
-                        teacher_chat=teacher_chat,
-                        prompt=followup_q,
-                        bucket="pure_local",
-                        domain="followup_local",
-                        row_id=f"v3_mt_{len(existing_rows) + idx:05d}",
-                        history=history,
-                    )
-                    if mt_res is not None:
-                        _record_row(mt_res)
-                    else:
-                        stats.add_outcome(False)
+                    if (
+                        not _target_reached()
+                        and followup_q
+                        and not is_prompt_contaminated(
+                            followup_q, eval_exact, eval_ngrams, eval_secrets
+                        )
+                    ):
+                        history = [
+                            {"role": "user", "content": prompt},
+                            {"role": "assistant", "content": parsed_draft["draft_markdown"]},
+                        ]
+                        mt_res = distill_draft_row(
+                            teacher_chat=teacher_chat,
+                            prompt=followup_q,
+                            bucket="pure_local",
+                            domain="followup_local",
+                            row_id=f"v3_mt_{len(existing_rows) + idx:05d}",
+                            history=history,
+                        )
+                        if mt_res is not None:
+                            _record_row(mt_res)
+                        else:
+                            stats.add_outcome(False)
+        except Exception:
+            stats.add_outcome(False)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         list(pool.map(_process_seed, enumerate(seed_prompts)))
@@ -1170,6 +1237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--target-rows", type=int, default=50)
     parser.add_argument("--teacher-model", default=DEFAULT_TEACHER_MODEL)
     parser.add_argument("--api-base", default=DEFAULT_OPENROUTER_BASE)
+    parser.add_argument("--max-serper-calls", type=int, default=1400)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=303)
     args = parser.parse_args(argv)
@@ -1179,6 +1247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         target_rows=args.target_rows,
         teacher_model=args.teacher_model,
         api_base=args.api_base,
+        max_serper_calls=args.max_serper_calls,
         workers=args.workers,
         seed=args.seed,
     )
