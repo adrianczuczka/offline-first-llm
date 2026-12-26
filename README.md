@@ -4,7 +4,7 @@ An open-source offline-first language model, dataset, and post-training recipe f
 
 ## Plain-English Summary
 
-Most small on-device models force a bad trade-off when you are offline: either they refuse to answer, or they guess confidently and mix wrong facts into useful text. `offline-first-llm` takes a different approach: the model gives you a working draft immediately and attaches a structured list of the exact facts it needs to verify once you reconnect. It separates safe local work (such as rewriting or summarizing your text) from live or uncertain external claims, filters queued queries fail-closed to keep private details on your device, calibrates turn-level uncertainty in under 1 ms, and cleanly reconciles the draft when internet results arrive. This repository contains the output contract, deterministic dev/OOD/test evaluation suite with frozen BM25 corpora, 4-way disjoint dataset and two-stage post-training pipeline (SFT + disjoint GRPO), fitted `< 1 ms` companion calibrators, full `v1.2` benchmark results, and the `offline-llm` SQLite-backed reference CLI.
+Most small on-device models force a bad trade-off when you are offline: either they refuse to answer, or they guess confidently and mix wrong facts into useful text. `offline-first-llm` takes a different approach: the model gives you a working draft immediately and attaches a structured list of the exact facts it needs to verify once you reconnect. It separates safe local work (such as rewriting or summarizing your text) from live or uncertain external claims, filters queued queries fail-closed to keep private details on your device (including across multi-turn chats), calibrates turn-level uncertainty in under 1 ms, and cleanly reconciles the draft when internet results arrive. This repository contains the output contract, deterministic dev/OOD/UX/test evaluation suite with frozen BM25 corpora, 4-way disjoint dataset and open-weight teacher distillation pipeline, two-stage post-training recipes (SFT + disjoint GRPO), fitted `< 1 ms` companion calibrators, full `v1.2` through `v3.0` benchmark results, and the `offline-llm` SQLite-backed reference CLI.
 
 ---
 
@@ -49,9 +49,9 @@ The model outputs lean, machine-readable JSON validated against [`schemas/offlin
 
 ---
 
-### `v1.2` Benchmark Snapshot (`Qwen3-4B`, Quantized + Calibrated)
+### Benchmark Snapshot (`v1.2` -> `v3.0`, Quantized + Calibrated)
 
-Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md). `evals/datasets/v1_test.jsonl` (`N = 200`) was kept strictly locked and evaluated **once** after `v1.2` cleared dev and OOD checks.
+Full `v1.2` ablations and honest failure-mode analysis live in [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md). `evals/datasets/v1_test.jsonl` (`N = 200`) was kept strictly locked and evaluated **once** after `v1.2` cleared dev and OOD checks. `evals/datasets/v3_ux_dev.jsonl` (`N = 60`) tests multi-turn context, cross-turn privacy, provisional offline baselines, off-topic abstention, and noisy live Google Search (`online_direct`) synthesis.
 
 | Checkpoint | Eval Split | Overall | Schema Valid | Unnec. Defer | BM25 R@3 | Raw PII (Escaped) | Reconcile | Adaptive ECE |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -67,12 +67,19 @@ Full tables, ablations, and honest failure-mode analysis live in [`docs/MODEL_CA
 | **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0322`** |
 | **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `v0_dev` (`100`) | **`89.0%`** | **`100.0%`** | **`0.0%`** | **`97.5%`** | `2.5%` (**`0.0%`**) | `85.0%` | **`0.0339`** |
 | **`1.7B v1.5 imatrix-Q4_K_M` (`1.03 GiB`)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0285`** |
-| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0009`** |
-| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v0_dev` (`100`) | **`92.0%`** | `99.0%` | `5.3%` | **`100.0%`** | **`0.0%`** (`0.0%`) | `85.0%` | **`0.0133`** |
-| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `conversational_dev` (`56`) | **`94.6%`** | `98.2%` | **`3.6%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0382`** |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`)** | `v3_ux_dev` (`60`) | `70.0%` | `98.3%` | `0.0%` | `N/A` | `0.0%` (`0.0%`) | `N/A` | `N/A` |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`)** | `v2_static_dev` (`50`) | **`100.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0009`** |
+| **`1.7B v2.0 Plan-First imatrix-Q4_K_M` (`1.03 GiB`)** | `v0_dev` (`100`) | **`92.0%`** | `99.0%` | `5.3%` | **`100.0%`** | **`0.0%`** (`0.0%`) | `85.0%` | **`0.0133`** |
+| **`1.7B v3.0 Distilled + Multi-Turn imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v3_ux_dev` (`60`) | **`86.7%`** (`91.7%` true) | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | `N/A` |
+| **`1.7B v3.0 Distilled + Multi-Turn imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v0_dev` (`100`) | **`91.0%`** | `99.0%` | `0.0%` | **`100.0%`** | **`0.0%`** (`0.0%`) | **`95.0%`** | **`0.0258`** |
+| **`1.7B v3.0 Distilled + Multi-Turn imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v2_static_dev` (`50`) | **`98.0%`** | **`100.0%`** | **`0.0%`** | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | **`0.0005`** |
+| **`1.7B v3.0 Distilled + Multi-Turn imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `v1_ood_dev` (`50`) | `84.0%` | **`100.0%`** | `0.0%` | **`100.0%`** | **`0.0%`** (`0.0%`) | `80.0%` | **`0.0257`** |
+| **`1.7B v3.0 Distilled + Multi-Turn imatrix-Q4_K_M` (`1.03 GiB`, current mobile default)** | `conversational_dev` (`56`) | `91.1%` | `98.2%` | `5.6%` | `N/A` | **`0.0%`** (`0.0%`) | `N/A` | `0.0361` |
+
+*Note on `v3.0` (`v3_ux_dev`):* On `v3_ux_dev`, `v3.0` scored `100%` on multi-turn local (`8/8`), `100%` on multi-turn private (`7/7`), `100%` on off-topic abstention (`3/3`), `100%` on `premise_critical` (`3/3`), and `93.3%` true accuracy on noisy `online_direct` live Google Search synthesis (3 valid abstentions phrased `"do not contain"` / `"does not contain"` missed a strict `"don't contain"` substring regex, accounting for `86.7%` raw vs. `91.7%` true). Companion calibrator `calibration/v30_1_7b_grpo_q4km_calibrator.json` hits **`0.0008`** out-of-fold Adaptive ECE and **`1.0000`** AUROC in `0.0039 ms/item` with a degenerate-feature std guard (`min_feature_std = 1e-3`).
 
 Pre-built GGUF weights and calibrators on Hugging Face:
-- **Canonical GGUF weights (tagged `1.7b-v2.0`, `1.7b-v1.5`, `1.7b-v1.4`, and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B v2.0` Plan-First mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
+- **Canonical GGUF weights (tagged `1.7b-v3.0`, `v3.0`, `1.7b-v2.0`, `1.7b-v1.5`, `1.7b-v1.4`, and `4b-v1.2`):** [`adriczuczka/offline-first-qwen3-gguf`](https://huggingface.co/adriczuczka/offline-first-qwen3-gguf) (`1.03 GiB` `1.7B v3.0` Multi-Turn + Plan-First mobile default and `2.33 GiB` / `3.08 GiB` `4B` high-recall tier)
 
 ---
 
@@ -81,7 +88,7 @@ Pre-built GGUF weights and calibrators on Hugging Face:
 `offline-first-llm` has zero third-party runtime dependencies (Python 3.11+ standard library only).
 
 ```bash
-# Run all 64 contract, privacy, BM25 retrieval, uncertainty, calibration, pipeline, and CLI tests
+# Run all 77 contract, privacy, BM25 retrieval, uncertainty, calibration, distillation, pipeline, and CLI tests
 make test
 
 # Verify the 200-item held-out v1_test benchmark against the deterministic mock oracle
@@ -129,6 +136,7 @@ offline-first-llm/
 │   └── calibration.py                       # Pure-Python < 1 ms L2 logistic uncertainty calibrator
 ├── calibration/
 │   ├── fit_calibrator.py                    # 5-fold stratified OOF CV calibrator fitter
+│   ├── v30_1_7b_grpo_q4km_calibrator.json   # Fitted v3.0 1.7B imatrix-Q4_K_M calibrator (0.0008 OOF ECE, 0.0039 ms/item)
 │   ├── v12_grpo_q6k_calibrator.json         # Fitted v1.2 Q6_K companion calibrator weights (0.0028 ms/item)
 │   └── v12_grpo_q4km_calibrator.json        # Fitted v1.2 imatrix-Q4_K_M companion calibrator weights (0.0027 ms/item)
 ├── cli/
@@ -141,8 +149,10 @@ offline-first-llm/
 │   ├── probe_base_model.py                  # Probes base models locally to map real blind spots + token entropy
 │   ├── probe_hf_fast.py                     # Fast 519-item GPU base-model prober (curated + static TriviaQA + spec traps)
 │   ├── build_sft_dataset.py                 # 5-bucket ChatML SFT generator (PoC 5k)
-│   ├── build_v1_dataset.py                  # 4-way disjoint v1/v1.2 builder (train, val, cal, grpo_prompts, imatrix_calib)
-│   └── validate_sft_dataset.py              # Strict contract, 0% PII, and 4-gram Jaccard anti-contamination auditor
+│   ├── build_v1_dataset.py                  # 4-way disjoint v1/v2 builder (train, val, cal, grpo_prompts, imatrix_calib)
+│   ├── distill_v3_dataset.py                # Apache-2.0/MIT open-weight teacher distiller (OpenRouter + cached Serper)
+│   ├── merge_v3_dataset.py                  # Merges distilled v3.0 rows with base-model probes into disjoint splits
+│   └── validate_sft_dataset.py              # Strict contract, 0% PII, boilerplate ban, and 4-gram Jaccard auditor
 ├── training/
 │   ├── rewards.py                           # Programmatic GRPO reward (format, privacy, asymmetric deferral, Brier)
 │   ├── prep_training_data.py                # Exporters for MLX LoRA and TRL GRPO prompt datasets
@@ -154,13 +164,14 @@ offline-first-llm/
 ├── evals/
 │   ├── datasets/v0_dev.jsonl                # 100-item development split (20 per bucket)
 │   ├── datasets/v1_ood_dev.jsonl            # 50-item non-templated OOD dev split + v1_ood_corpus.jsonl
+│   ├── datasets/v3_ux_dev.jsonl             # 60-item multi-turn, provisional-baseline, and noisy-search UX dev split
 │   ├── datasets/v1_test.jsonl               # 200-item strictly disjoint held-out test split (40 per bucket)
 │   ├── datasets/frozen_web_corpus.jsonl     # 85-document frozen web snapshot (60 targets + 25 hard distractors)
 │   ├── build_datasets.py                    # Reproducible dataset & corpus builder
 │   ├── retrieval.py                         # Pure-Python Okapi BM25 retriever (Recall@3 query utility grading)
 │   ├── grader.py                            # Negation-aware deterministic grader + 95% bootstrap CIs
 │   └── runner.py                            # OpenAI-compatible HTTP runner + deterministic mock backends
-└── tests/                                   # Unit and end-to-end harness tests (64 tests)
+└── tests/                                   # Unit and end-to-end harness tests (77 tests)
 ```
 
 ---
